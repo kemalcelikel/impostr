@@ -130,6 +130,26 @@ class Project(Base):
     )
 
 
+class ProjectCanvasLayout(Base):
+    __tablename__ = "project_canvas_layouts"
+    __table_args__ = (
+        CheckConstraint(
+            "board_key IN ('backlog', 'dataflow', 'activity')", name="ck_canvas_layout_board"
+        ),
+        CheckConstraint("schema_version = 1", name="ck_canvas_layout_schema"),
+        CheckConstraint("version >= 1", name="ck_canvas_layout_version"),
+    )
+
+    project_id: Mapped[uuid.UUID] = mapped_column(
+        Uuid(as_uuid=True), ForeignKey("projects.id", ondelete="CASCADE"), primary_key=True
+    )
+    board_key: Mapped[str] = mapped_column(String(16), primary_key=True)
+    schema_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    version: Mapped[int] = mapped_column(Integer, nullable=False)
+    positions: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    viewport: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+
+
 class ProjectDocument(Base):
     __tablename__ = "project_documents"
     __table_args__ = (

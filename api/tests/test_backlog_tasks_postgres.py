@@ -49,7 +49,10 @@ def _login(client: TestClient, username: str, password: str, origin: str) -> Non
     assert response.status_code == 200
 
 
-def test_postgres_concurrent_backlog_task_saves_preserve_a_conflict_proposal() -> None:
+@pytest.mark.parametrize("confirmed_cascade", [False, True])
+def test_postgres_concurrent_backlog_task_saves_preserve_a_conflict_proposal(
+    confirmed_cascade: bool,
+) -> None:
     engine = _engine()
     settings = AppSettings.from_environment()
     suffix = uuid.uuid4().hex[:16]
@@ -115,6 +118,27 @@ def test_postgres_concurrent_backlog_task_saves_preserve_a_conflict_proposal() -
             tasks = {task["id"]: task for task in initial_view["tasks"]}
             assert {"TASK-001", "TASK-002"}.issubset(tasks)
 
+            confirmation: str | None = None
+            if confirmed_cascade:
+                preview = first_tab.put(
+                    f"{task_path}/TASK-001",
+                    json={
+                        "expected_revision": 1,
+                        "status": "-",
+                        "title": "Concurrent foundation",
+                        "body": tasks["TASK-001"]["body"],
+                    },
+                    headers={
+                        "Origin": settings.public_origin,
+                        "X-CSRF-Token": first_tab.cookies.get("impostr_csrf", ""),
+                    },
+                )
+                assert preview.status_code == 409
+                assert preview.json()["backlog_preview"]["demoted_tasks"] == [
+                    {"id": "TASK-002", "title": "Follow-up"}
+                ]
+                confirmation = preview.json()["backlog_preview"]["content_sha256"]
+
             barrier = Barrier(2)
 
             def save(tab: TestClient, task_id: str, title: str) -> object:
@@ -124,9 +148,10 @@ def test_postgres_concurrent_backlog_task_saves_preserve_a_conflict_proposal() -
                     f"{task_path}/{task_id}",
                     json={
                         "expected_revision": initial_view["revision_number"],
-                        "status": " ",
+                        "status": "-" if confirmed_cascade and task_id == "TASK-001" else " ",
                         "title": title,
                         "body": task["body"],
+                        "confirmed_content_sha256": confirmation if task_id == "TASK-001" else None,
                     },
                     headers={
                         "Origin": settings.public_origin,
@@ -145,6 +170,11 @@ def test_postgres_concurrent_backlog_task_saves_preserve_a_conflict_proposal() -
             winning_tasks = winner.json()["tasks"]
             assert winner.json()["revision_number"] == 2
             assert conflict.json()["latest"]["revision_number"] == 2
+            assert "backlog_preview" not in conflict.json()
+            if confirmed_cascade and any(
+                task["title"] == "Concurrent foundation" for task in winning_tasks
+            ):
+                assert all(task["status"] == "-" for task in winning_tasks)
 
             current = first_tab.get(task_path)
             assert current.status_code == 200
@@ -175,12 +205,42 @@ def test_postgres_concurrent_backlog_task_saves_preserve_a_conflict_proposal() -
             assert proposal.json()["expected_revision_number"] == 1
             assert proposal.json()["observed_revision_number"] == 2
             assert any("Concurrent" in task["title"] for task in winning_tasks)
+
+            layout_path = f"/api/projects/{project_id}/canvas/layouts/backlog"
+
+            def save_layout(tab: TestClient, x: float) -> object:
+                barrier.wait(timeout=10)
+                return tab.put(
+                    layout_path,
+                    json={
+                        "schema_version": 1,
+                        "expected_version": 0,
+                        "positions": {"TASK-001": {"x": x, "y": 0}},
+                        "viewport": {"x": 0, "y": 0, "zoom": 1},
+                    },
+                    headers={
+                        "Origin": settings.public_origin,
+                        "X-CSRF-Token": tab.cookies.get("impostr_csrf", ""),
+                    },
+                )
+
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                first = pool.submit(save_layout, first_tab, 10.0)
+                second = pool.submit(save_layout, second_tab, 20.0)
+                layouts = [first.result(timeout=30), second.result(timeout=30)]
+            assert sorted(response.status_code for response in layouts) == [200, 409]
+            layout_winner = next(response for response in layouts if response.status_code == 200)
+            layout_conflict = next(response for response in layouts if response.status_code == 409)
+            assert layout_conflict.json()["latest"] == layout_winner.json()
+            assert first_tab.get(layout_path).json()["version"] == 1
+            assert first_tab.get(task_path).json()["revision_number"] == 2
     finally:
         rate_limit_keys = [
             rate_limit_key(settings, "login-username", username),
             rate_limit_key(settings, "login-ip", "testclient"),
             rate_limit_key(settings, "project-create", str(user_id)),
             rate_limit_key(settings, "project-document-write", str(user_id)),
+            rate_limit_key(settings, "project-canvas-layout-write", str(user_id)),
         ]
         with Session(engine) as db, db.begin():
             db.execute(delete(RateLimitBucket).where(RateLimitBucket.key_hash.in_(rate_limit_keys)))

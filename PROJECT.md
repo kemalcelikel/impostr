@@ -8,8 +8,8 @@ three Markdown documents, and download the exact approved versions.
 
 The current scope includes admin-managed accounts, private projects, versioned
 documents, resumable conversation tabs, native PDF attachments, human approvals,
-backlog editing, approved downloads and a sample card canvas. Ordinary Compose
-starts with chat disabled; planning chat requires an explicit foreground provider
+backlog editing, approved downloads and a project backlog canvas with example diagrams.
+Ordinary Compose starts with chat disabled; planning chat requires an explicit foreground provider
 connection. Canvas does not require that connection.
 
 Outside this version: public signup, project sharing, phone/LAN/public access,
@@ -122,17 +122,100 @@ file edit. It does not imply task eligibility or installation of the exported fi
   retracted. Old extracted-text receipts remain distinct from native-file receipts.
   Keep binary data out of routine lists/events/logs and approved Markdown exports.
 
-## Sample card canvas
+## Backlog and project canvas
 
-- Project-scoped sample canvas; navigation preserves
-  unsaved document/task/chat state and in-flight turns.
-- Independent predefined boards retain project-local positions, selection and viewport
-  in page-session memory; refresh resets them. Keep content IDs, hierarchy and visual
-  coordinates separate: moving a card changes only position, never relationships,
-  readiness, approvals or Markdown.
-- The current prototype has no content/connection editing, add/delete/reparent,
-  real directories, Markdown loading, localStorage or API/database persistence.
-  Future directory/content loading and durable layouts require separate contracts.
+### Authoring experience
+
+The live backlog canvas is the primary task-creation workspace. Backlog and Canvas
+are separate destinations under the selected project, alongside Planning and
+Review & downloads. Planning keeps Project and Agent rules plus the existing
+conversation surface; editable backlog Markdown belongs on the Backlog page.
+Review still exposes all three saved documents. These navigation changes do not
+change the existing document-pair or final approval workflow.
+
+- **Backlog page:** a task list with one shared detail editor and a Markdown view.
+  Remove the redundant wide-screen Tasks/Detail switch. At compact widths, provide
+  an explicit return from details to the list or canvas without losing selection,
+  unsaved input or the previous view.
+- **Canvas cards:** show ID, title, textual status and a concise prerequisite/waiting
+  summary, not the full task body. Selecting a card opens the same task editor used
+  by the list; body, acceptance and verification stay there. Cards represent actual
+  tasks from the project's current saved BACKLOG.md, including disconnected tasks
+  and tasks with multiple prerequisites. This is a dependency graph, not a strict tree.
+- **Create tasks:** New task focuses a title-first creation form; optional details
+  can be filled later. Suggest a valid unused ID, allowing adjustment before creation;
+  IDs remain permanent after saving. Include a dependency declaration and create only
+  Draft tasks. A selected card's Add dependent action creates a Draft with that card
+  as its prerequisite. Unsaved creation is visibly distinct from a saved card;
+  there are no separate loose idea/note entities.
+- **Connect tasks:** arrows run prerequisite → dependent. Dragging A's output to B's
+  input means “B depends on A.” The shared editor also offers a title/ID-searchable
+  Add prerequisite picker and removable dependency chips, so dragging is optional.
+  Selecting a connection permits removal or prerequisite-end reconnection without
+  deleting either task. To change its dependent, remove the connection and draw a new one.
+  Existing self/unknown/cycle and protected-task checks still apply.
+- **Navigate the graph:** title/ID search selects and reveals a card. Retain pan,
+  zoom, Fit view and button/keyboard movement alternatives. Initially place tasks in
+  simple deterministic dependency columns, with room for disconnected cards; place
+  new cards near the current view or their selected prerequisite. Preserve manual
+  positions and do not unexpectedly rearrange or fit the graph after an edit.
+
+### Readiness interaction
+
+- Making a task Draft also makes reachable Ready dependents Draft, with a concise
+  affected-task preview before confirmation. Propagation stops at completed tasks;
+  running/blocked blocks stay unchanged but do not stop traversal. Connecting a Ready
+  task to a new Draft prerequisite uses the same preview and downstream demotion.
+- Ready changes only the selected task and remains allowed with Draft prerequisites.
+  Removing a dependency never automatically promotes tasks. Ready/waiting/eligible
+  remain distinct; runner dependency eligibility is unchanged. Unrelated title/body
+  edits do not normalize existing markers.
+- Use the same human editing behavior in the canvas, shared editor and Markdown view;
+  show any additional marker edits before saving. Preserve protected execution blocks
+  and Branch/PR metadata. Agents cannot confirm cascades or change human readiness;
+  dependency proposals requiring demotion need human reapplication, not automatic import.
+
+### State and persistence
+
+- Keep BACKLOG.md as the sole task/dependency authority. Reuse
+  `api/app/backlog_markdown.py`, `backlog_tasks.py` and the document writer rather than
+  creating a second task database or serializing Markdown from React Flow nodes.
+  One project-keyed BacklogPlanning writer stays mounted across both pages and owns
+  the saved snapshot, selection, drafts and save/conflict state. Reconcile saved
+  backlog heads regardless of which document/page is visible; do not create independent writers.
+- A task/connection edit and its confirmed demotions produce one validated immutable
+  backlog revision, not a series of single-task saves. The server computes the preview
+  from the expected revision and rechecks it on confirmation. A newer saved head
+  requires reviewing/reapplying the attempted edit; never expand a stale cascade
+  silently. Reuse current conflict recovery and retain attempted input on failures.
+  Actual backlog edits stale final approval as today; previewing or moving cards does not.
+- Persist layout separately in PostgreSQL by authorized project and fixed board key:
+  schema/layout version, bounded node positions and viewport only. Do not store task
+  bodies, status, dependencies, edges or approval state in layout records. Preserve
+  saved positions/viewport across refresh, use independent layout conflict handling,
+  and save completed/debounced movements rather than every drag frame. If layout
+  saving fails after task creation, the task remains saved with a fallback position.
+  Layout movement/view controls wait for successful initial hydration; a failed load
+  requires Retry rather than treating unknown saved coordinates as an empty layout.
+  Project access controls and forward-migration/data-preservation conventions apply.
+
+Implementation choices: reuse the existing theme, React Flow and navigation owner;
+no router replacement or new layout library. Layouts are shared project data, not
+per-user preferences; selection and unsaved text remain page-session state. Refresh
+the saved backlog on page entry/focus and through existing saved-head/chat updates,
+preserving local edits; no new live push service is required for this version.
+For suggested task IDs, reuse an unambiguous existing prefix; otherwise default to
+an editable TASK prefix. Suggestions are not reservations; creation still checks
+the saved revision and uniqueness.
+
+### Other canvas tabs
+
+Alongside Backlog, show Data Flow / ETL and Activity / Flowchart tabs with realistic
+predefined examples: ingestion/transformation/storage and a branched activity flow.
+Clearly label them read-only examples, not current project systems. Reuse canvas
+navigation/layout controls, but provide no content/connection authoring or live
+metrics. Their editors, custom node tooling and integrations are later scope, not
+prerequisites for delivering the live backlog canvas.
 
 ## Stack and boundaries
 
@@ -140,7 +223,7 @@ file edit. It does not imply task eligibility or installation of the exported fi
 |---|---|
 | `web/` | Vite, React, TypeScript, Tailwind; React Flow for the canvas. |
 | `api/` | FastAPI, SQLAlchemy, Alembic; authorization, revision transactions, chat gateway. |
-| PostgreSQL | Authoritative private data, immutable revisions, approvals and originals. |
+| PostgreSQL | Authoritative private data, immutable revisions, approvals, originals and separate canvas layouts. |
 | Nginx / Compose | Same-origin API/UI on loopback; no DB/worker/relay browser ingress. |
 | OpenCode worker | Bubblewrap confinement, native server/driver and namespace-local shim. |
 | Host broker/relay | Private authenticated Unix channel; narrow model transport, not a general OpenCode proxy. |

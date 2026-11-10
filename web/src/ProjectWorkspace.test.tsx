@@ -169,6 +169,17 @@ function renderWorkspace(
     ((input: RequestInfo | URL, init?: RequestInit) => Promise<Response>) | undefined;
   fetchMock.mockImplementation((input: RequestInfo | URL, init?: RequestInit) => {
     const path = pathOf(input);
+    const layoutKey = path.match(/\/canvas\/layouts\/(backlog|dataflow|activity)$/)?.[1];
+    if (layoutKey && (init?.method ?? "GET") === "GET")
+      return Promise.resolve(
+        jsonResponse({
+          board_key: layoutKey,
+          schema_version: 1,
+          version: 0,
+          positions: {},
+          viewport: { x: 0, y: 0, zoom: 1 },
+        }),
+      );
     if (/^\/api\/projects\/[^/]+\/chat$/.test(path) && (init?.method ?? "GET") === "GET") {
       return Promise.resolve(jsonResponse({ conversations: [], last_conversation_id: null }));
     }
@@ -345,7 +356,7 @@ describe("private project drafts", () => {
       projects: [project, secondProject],
       onWideReviewChange: wideView,
     });
-    expect(screen.queryByRole("button", { name: "Sample canvas" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Canvas" })).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Open project Twin tab plan" }));
     const editor = await screen.findByRole("textbox", { name: "Edit PROJECT.md" });
     fireEvent.click(screen.getByRole("button", { name: "Conversation" }));
@@ -372,7 +383,7 @@ describe("private project drafts", () => {
     fireEvent.change(editor, { target: { value: "# Unsaved source survives Canvas\n" } });
     const requestsAtEntry = fetchMock.mock.calls.length;
 
-    fireEvent.click(screen.getByRole("button", { name: "Sample canvas" }));
+    fireEvent.click(screen.getByRole("button", { name: "Canvas" }));
     expect(wideView).toHaveBeenLastCalledWith(true);
     expect(editor).toBeInTheDocument();
     expect(editor.closest("[hidden]")).not.toBeNull();
@@ -380,7 +391,11 @@ describe("private project drafts", () => {
     expect(composer).toHaveValue("Keep this pending message");
     expect(selectedPdfs).toHaveTextContent("reference.pdf");
     expect(sendSignal?.aborted).toBe(false);
-    expect(fetchMock.mock.calls).toHaveLength(requestsAtEntry);
+    expect(
+      fetchMock.mock.calls
+        .slice(requestsAtEntry)
+        .every(([, init]) => !init?.method || init.method === "GET"),
+    ).toBe(true);
     showProjectList();
     expect(screen.getByRole("button", { name: "Open project Second private plan" })).toBeDisabled();
     const exit = new Event("beforeunload", { cancelable: true });
@@ -401,7 +416,7 @@ describe("private project drafts", () => {
     expect(sendSignal?.aborted).toBe(false);
   });
 
-  it("keeps sample board state independent by authorized project without canvas API writes", async () => {
+  it("keeps example board state independent by authorized project before debounced layout writes", async () => {
     const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
       if ((init?.method ?? "GET") === "GET" && pathOf(input).endsWith("/documents"))
         return Promise.resolve(jsonResponse(Object.values(initialDocuments)));
@@ -410,30 +425,28 @@ describe("private project drafts", () => {
     renderWorkspace(fetchMock, { projects: [project, secondProject] });
     fireEvent.click(screen.getByRole("button", { name: "Open project Twin tab plan" }));
     await screen.findByRole("textbox", { name: "Edit PROJECT.md" });
-    fireEvent.click(screen.getByRole("button", { name: "Sample canvas" }));
-    fireEvent.click(screen.getByRole("tab", { name: "Journey tree" }));
-    fireEvent.change(screen.getByRole("combobox", { name: "Select a sample card" }), {
-      target: { value: "journey-arrive" },
+    fireEvent.click(screen.getByRole("button", { name: "Canvas" }));
+    fireEvent.click(screen.getByRole("tab", { name: "Data Flow / ETL" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Select an example card" }), {
+      target: { value: "ingest" },
     });
     fireEvent.click(screen.getByRole("button", { name: "Move selected card right" }));
     showProjectList();
     fireEvent.click(screen.getByRole("button", { name: "Open project Second private plan" }));
     await screen.findByRole("textbox", { name: "Edit PROJECT.md" });
-    fireEvent.click(screen.getByRole("button", { name: "Sample canvas" }));
-    expect(screen.getByRole("tab", { name: "Idea tree" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByRole("combobox", { name: "Select a sample card" })).toHaveValue("");
-    fireEvent.click(screen.getByRole("tab", { name: "Release tree" }));
+    fireEvent.click(screen.getByRole("button", { name: "Canvas" }));
+    expect(screen.getByRole("tab", { name: "Backlog" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("combobox", { name: "Select a task" })).toHaveValue("");
+    fireEvent.click(screen.getByRole("tab", { name: "Activity / Flowchart" }));
     showProjectList();
     fireEvent.click(screen.getByRole("button", { name: "Open project Twin tab plan" }));
     await screen.findByRole("textbox", { name: "Edit PROJECT.md" });
-    fireEvent.click(screen.getByRole("button", { name: "Sample canvas" }));
-    expect(screen.getByRole("tab", { name: "Journey tree" })).toHaveAttribute(
+    fireEvent.click(screen.getByRole("button", { name: "Canvas" }));
+    expect(screen.getByRole("tab", { name: "Data Flow / ETL" })).toHaveAttribute(
       "aria-selected",
       "true",
     );
-    expect(screen.getByRole("combobox", { name: "Select a sample card" })).toHaveValue(
-      "journey-arrive",
-    );
+    expect(screen.getByRole("combobox", { name: "Select an example card" })).toHaveValue("ingest");
     expect(fetchMock.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(
       true,
     );
@@ -499,7 +512,7 @@ describe("private project drafts", () => {
     expect(screen.getByRole("button", { name: "Review" })).toHaveAttribute("aria-pressed", "true");
     expect(screen.getByRole("button", { name: "Download PROJECT.md" })).toBeDisabled();
 
-    fireEvent.click(screen.getByRole("button", { name: "Sample canvas" }));
+    fireEvent.click(screen.getByRole("button", { name: "Canvas" }));
     expect(reviewHeading).toBeInTheDocument();
     expect(reviewHeading.closest("[hidden]")).not.toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Review and downloads" }));
@@ -606,7 +619,7 @@ describe("private project drafts", () => {
 
       fireEvent.click(screen.getByRole("button", { name: /Twin tab plan/ }));
       await screen.findByRole("textbox", { name: "Edit PROJECT.md" });
-      fireEvent.click(screen.getByRole("tab", { name: "Backlog" }));
+      fireEvent.click(screen.getByRole("button", { name: "Backlog" }));
 
       const summary = await screen.findByRole("region", { name: "Saved task status" });
       expect(summary).toHaveTextContent("BACKLOG.md revision 3");
@@ -661,7 +674,12 @@ describe("private project drafts", () => {
         );
       }
       if (path.endsWith("/documents/backlog") && method === "PUT") {
-        const payload = JSON.parse(String(init?.body)) as { content: string };
+        const payload = JSON.parse(String(init?.body)) as {
+          expected_revision: number;
+          content: string;
+        };
+        expect(payload.expected_revision).toBe(4);
+        expect(payload.content).toBe(updatedContent.replace("Updated task", "Markdown title"));
         const content = payload.content;
         backlog = makeDocument("backlog", content, 5);
         taskSnapshot = {
@@ -713,26 +731,31 @@ describe("private project drafts", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "Open project Twin tab plan" }));
     await screen.findByRole("textbox", { name: "Edit PROJECT.md" });
-    fireEvent.click(screen.getByRole("tab", { name: "Backlog" }));
+    fireEvent.click(screen.getByRole("button", { name: "Backlog" }));
     fireEvent.click(
       await screen.findByRole("button", { name: "Select task TASK-101: Existing task" }),
     );
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Task title" })).toBeEnabled());
     fireEvent.change(screen.getByRole("textbox", { name: "Task title" }), {
       target: { value: "Updated task" },
     });
 
     const taskTitle = screen.getByRole("textbox", { name: "Task title" });
-    fireEvent.click(screen.getByRole("button", { name: "Sample canvas" }));
+    fireEvent.click(screen.getByRole("button", { name: "Canvas" }));
     expect(taskTitle).toBeInTheDocument();
-    expect(taskTitle.closest("[hidden]")).not.toBeNull();
+    expect(screen.getByRole("textbox", { name: "Task title" })).toBe(taskTitle);
     fireEvent.click(screen.getByRole("button", { name: "Planning" }));
+    expect(taskTitle.closest("[hidden]")).not.toBeNull();
+    expect(screen.getByRole("tab", { name: "Project" })).not.toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Backlog" }));
     expect(screen.getByRole("textbox", { name: "Task title" })).toBe(taskTitle);
     expect(taskTitle).toHaveValue("Updated task");
 
-    expect(screen.getByRole("tab", { name: "Project" })).toBeDisabled();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Save task changes" })).toBeEnabled(),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Save task changes" }));
     expect(await screen.findByText("Saved TASK-101 to BACKLOG.md revision 4.")).toBeInTheDocument();
-    expect(screen.getByText("BACKLOG.md · revision 4")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: "Markdown" }));
     expect(screen.getByRole("textbox", { name: "Edit BACKLOG.md" })).toHaveValue(updatedContent);
@@ -741,10 +764,12 @@ describe("private project drafts", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Edit BACKLOG.md" }), {
       target: { value: markdownUpdate },
     });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled());
+    expect(screen.getByRole("textbox", { name: "Edit BACKLOG.md" })).toHaveValue(markdownUpdate);
     fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
     expect(await screen.findByText("Saved BACKLOG.md as revision 5.")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: "Tasks" }));
+    fireEvent.click(screen.getByRole("button", { name: "List" }));
     expect(
       await screen.findByRole("button", { name: "Select task TASK-101: Markdown title" }),
     ).toBeInTheDocument();
@@ -753,6 +778,144 @@ describe("private project drafts", () => {
         pathOf(input).endsWith("/backlog/tasks/TASK-101") && init?.method === "PUT",
     );
     expect(new Headers(taskWrite?.[1]?.headers).get("X-CSRF-Token")).toBe("csrf-test-token");
+  });
+
+  it("reconciles saved backlog heads while a dirty Project document is selected and retains shared input on navigation", async () => {
+    const content = "## [-] TASK-001 — Source task\n\n**Depends on:** None\n";
+    const originalTask = {
+      id: "TASK-001",
+      title: "Source task",
+      status: "-",
+      dependencies: [],
+      body: "\n**Depends on:** None\n",
+      acceptance: null,
+      verification: null,
+      ready: false,
+      eligible: false,
+      waiting_on: [],
+    };
+    let head = {
+      revision_number: 1,
+      content_sha256: "sha256-rev-1",
+      content,
+      tasks: [originalTask],
+      summary: { draft_count: 1, ready_count: 0, eligible_count: 0, waiting_count: 0 },
+    };
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (pathOf(input).endsWith("/documents"))
+        return Promise.resolve(
+          jsonResponse([
+            initialDocuments.project,
+            initialDocuments.agents,
+            makeDocument("backlog", head.content, head.revision_number),
+          ]),
+        );
+      if (pathOf(input).endsWith("/backlog/tasks") && (init?.method ?? "GET") === "GET")
+        return Promise.resolve(jsonResponse(head));
+      throw new Error(`Unexpected request ${pathOf(input)}`);
+    });
+    renderWorkspace(fetchMock);
+    fireEvent.click(screen.getByRole("button", { name: "Open project Twin tab plan" }));
+    const projectEditor = await screen.findByRole("textbox", { name: "Edit PROJECT.md" });
+    fireEvent.change(projectEditor, { target: { value: "# Retained project input\n" } });
+    head = {
+      ...head,
+      revision_number: 2,
+      content_sha256: "sha256-rev-2",
+      content: content.replace("Source task", "New saved title"),
+      tasks: [{ ...originalTask, title: "New saved title" }],
+    };
+    fireEvent(window, new Event("focus"));
+    fireEvent.click(screen.getByRole("button", { name: "Backlog" }));
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Select task TASK-001: New saved title" }),
+    );
+    const title = screen.getByRole("textbox", { name: "Task title" });
+    await waitFor(() => expect(title).toBeEnabled());
+    fireEvent.change(title, { target: { value: "Retained task input" } });
+    fireEvent.click(screen.getByRole("button", { name: "Canvas" }));
+    expect(title).toBeInTheDocument();
+    expect(title).toHaveValue("Retained task input");
+    expect(screen.getByRole("button", { name: "New task" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "Planning" }));
+    expect(screen.getByRole("textbox", { name: "Edit PROJECT.md" })).toBe(projectEditor);
+    expect(projectEditor).toHaveValue("# Retained project input\n");
+    fireEvent.click(screen.getByRole("button", { name: "Backlog" }));
+    expect(screen.getByRole("textbox", { name: "Task title" })).toBe(title);
+    expect(title).toHaveValue("Retained task input");
+    expect(fetchMock.mock.calls.every(([, init]) => !init?.method || init.method === "GET")).toBe(
+      true,
+    );
+  });
+
+  it("confirms a raw backlog preview with the original content and revision rather than treating it as a saved conflict", async () => {
+    let backlog = initialDocuments.backlog;
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (pathOf(input).endsWith("/documents"))
+        return Promise.resolve(
+          jsonResponse([initialDocuments.project, initialDocuments.agents, backlog]),
+        );
+      if (pathOf(input).endsWith("/backlog/tasks"))
+        return Promise.resolve(
+          jsonResponse({
+            revision_number: backlog.revision_number,
+            content_sha256: backlog.content_sha256,
+            content: backlog.content,
+            tasks: [],
+            summary: { draft_count: 0, ready_count: 0, eligible_count: 0, waiting_count: 0 },
+          }),
+        );
+      if (pathOf(input).endsWith("/documents/backlog") && init?.method === "PUT") {
+        const payload = JSON.parse(String(init.body)) as {
+          content: string;
+          confirmed_content_sha256?: string;
+        };
+        if (!payload.confirmed_content_sha256)
+          return Promise.resolve(
+            jsonResponse(
+              {
+                detail: "Confirm affected tasks",
+                backlog_preview: {
+                  expected_revision: 1,
+                  content_sha256: "preview-hash",
+                  content: "Final cascade content",
+                  demoted_tasks: [{ id: "TASK-002", title: "Dependent task" }],
+                },
+              },
+              409,
+            ),
+          );
+        backlog = makeDocument("backlog", "Final cascade content", 2);
+        return Promise.resolve(jsonResponse(backlog));
+      }
+      throw new Error(`Unexpected request ${pathOf(input)}`);
+    });
+    renderWorkspace(fetchMock);
+    fireEvent.click(screen.getByRole("button", { name: "Open project Twin tab plan" }));
+    await screen.findByRole("textbox", { name: "Edit PROJECT.md" });
+    fireEvent.click(screen.getByRole("button", { name: "Backlog" }));
+    fireEvent.click(screen.getByRole("button", { name: "Markdown" }));
+    const editor = await screen.findByRole("textbox", { name: "Edit BACKLOG.md" });
+    fireEvent.change(editor, { target: { value: "My original Markdown edit" } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+    expect(
+      await screen.findByRole("heading", { name: "Also make these tasks Draft?" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByText(/attempted text was preserved as a conflict proposal/),
+    ).not.toBeInTheDocument();
+    expect(backlog.revision_number).toBe(1);
+    expect(editor).toHaveValue("My original Markdown edit");
+    fireEvent.click(screen.getByRole("button", { name: "Confirm changes" }));
+    await screen.findByText("Saved BACKLOG.md as revision 2.");
+    const writes = fetchMock.mock.calls.filter(([, init]) => init?.method === "PUT");
+    expect(JSON.parse(String(writes[1][1]?.body))).toEqual({
+      expected_revision: 1,
+      content: "My original Markdown edit",
+      confirmed_content_sha256: "preview-hash",
+    });
+    expect(editor).toHaveValue("Final cascade content");
   });
 
   it.each(["dirty", "saving"])(
@@ -3751,13 +3914,18 @@ describe("private project drafts", () => {
     expect(
       screen.getByRole("heading", { name: "Saved pair changed before approval" }),
     ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole("tab", { name: "Backlog" }));
+    fireEvent.click(screen.getByRole("button", { name: "Backlog" }));
     fireEvent.click(screen.getByRole("button", { name: "Markdown" }));
     fireEvent.change(screen.getByRole("textbox", { name: "Edit BACKLOG.md" }), {
       target: { value: "# Separate backlog update\n" },
     });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save draft" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
     expect(await screen.findByText("Saved BACKLOG.md as revision 2.")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Planning" }));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Reload saved pair and status" })).toBeEnabled(),
+    );
     expect(
       screen.getByRole("heading", { name: "Saved pair changed before approval" }),
     ).toBeInTheDocument();

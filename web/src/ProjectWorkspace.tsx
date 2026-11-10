@@ -12,7 +12,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type Ref,
 } from "react";
-import { ApiError, apiRequest } from "./api";
+import { ApiError, apiRequest, backlogPreviewFrom, type BacklogPreview } from "./api";
 import BacklogPlanning, { type BacklogTaskDocument } from "./BacklogPlanning";
 import FinalReview, { type ReviewDocumentKind } from "./FinalReview";
 import ProjectChat from "./ProjectChat";
@@ -51,7 +51,7 @@ export type ProjectSummary = {
   created_at: string;
 };
 
-export type ProjectView = "planning" | "review" | "canvas";
+export type ProjectView = "planning" | "backlog" | "review" | "canvas";
 
 export type ProjectWorkspaceNavigation = { navigate: (view: ProjectView) => void };
 
@@ -628,6 +628,7 @@ export default function ProjectWorkspace({
   // An overlay view, not a document/stage switch. Keep the current stage and its
   // editor, task detail, final review and chat subtree mounted behind it.
   const [canvasProjectId, setCanvasProjectId] = useState<string | null>(null);
+  const [backlogProjectId, setBacklogProjectId] = useState<string | null>(null);
   const reportChatMemory = useCallback((projectId: string, snapshot: ChatMemory) => {
     setChatMemories((current) =>
       current[projectId] === snapshot ? current : { ...current, [projectId]: snapshot },
@@ -661,6 +662,7 @@ export default function ProjectWorkspace({
   const [reviewNavigationNotice, setReviewNavigationNotice] = useState("");
   const reviewFocusTarget = useRef<"pair" | ReviewDocumentKind | null>(null);
   const [backlogPanel, setBacklogPanel] = useState<"tasks" | "detail" | "markdown">("tasks");
+  const [canvasPanel, setCanvasPanel] = useState<"tasks" | "detail">("tasks");
   const selectionRef = useRef<{ projectId: string | null; kind: DocumentKind }>({
     projectId: restoration.projectId ?? null,
     kind: restoration.kind ?? "project",
@@ -677,6 +679,11 @@ export default function ProjectWorkspace({
   const [taskEditsPending, setTaskEditsPending] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [saveNotice, setSaveNotice] = useState("");
+  const [documentCascade, setDocumentCascade] = useState<{
+    preview: BacklogPreview;
+    content: string;
+    expectedRevision: number;
+  } | null>(null);
   const [conflictNotice, setConflictNotice] = useState("");
   const [historyOpen, setHistoryOpen] = useState(false);
   const historyOpenRef = useRef(false);
@@ -737,6 +744,7 @@ export default function ProjectWorkspace({
   const selectedProject =
     visibleProjects.find((project) => project.id === selectedProjectId) ?? selectedProjectSnapshot;
   const canvasVisible = Boolean(selectedProject && canvasProjectId === selectedProject.id);
+  const backlogVisible = Boolean(selectedProject && backlogProjectId === selectedProject.id);
   useEffect(() => {
     onProjectContextChange(selectedProject);
   }, [onProjectContextChange, selectedProject]);
@@ -869,7 +877,9 @@ export default function ProjectWorkspace({
     const element =
       target === "pair"
         ? pairApprovalHeadingRef.current
-        : document.getElementById(`${instanceId}-document-tab-${target}`);
+        : target === "backlog"
+          ? document.getElementById(`${instanceId}-document-editor-backlog`)
+          : document.getElementById(`${instanceId}-document-tab-${target}`);
     if (element instanceof HTMLElement) {
       element.scrollIntoView({ block: "nearest" });
       element.focus({ preventScroll: true });
@@ -878,6 +888,7 @@ export default function ProjectWorkspace({
 
   function enterFinalReview(focusHeading = false): void {
     setCanvasProjectId(null);
+    setBacklogProjectId(null);
     setWorkspaceStage("final-review");
     setPrimaryRegion("files");
     setReturnToFinalReview(false);
@@ -889,6 +900,7 @@ export default function ProjectWorkspace({
 
   function returnToPlanning(): void {
     setCanvasProjectId(null);
+    setBacklogProjectId(null);
     const returningFromReview = workspaceStage === "final-review";
     setWorkspaceStage("planning");
     setPrimaryRegion(selectedKind === "backlog" ? "backlog" : "files");
@@ -896,6 +908,41 @@ export default function ProjectWorkspace({
     setFocusFinalReviewHeading(false);
     onWideReviewChange(false);
     onProjectViewChange?.("planning");
+    if (selectedKind === "backlog" && !editorIsDirty && !saveBusy) {
+      // Navigation event only: the hoisted local declaration is initialized
+      // before this handler can run. This forward call does not mutate a binding.
+      // eslint-disable-next-line react-hooks/immutability -- Event-only call to a hoisted function, not a render-time access or mutation.
+      selectDocument("project");
+    }
+  }
+
+  function openBacklog(): void {
+    if (!selectedProject) return;
+    setCanvasProjectId(null);
+    setBacklogProjectId(selectedProject.id);
+    setWorkspaceStage("planning");
+    setPrimaryRegion("backlog");
+    onWideReviewChange(true);
+    onProjectViewChange?.("backlog");
+    // As above, this runs only from navigation/input events, after all local
+    // function declarations are initialized; it is not render-time mutation.
+    // eslint-disable-next-line react-hooks/immutability -- Event-only call to a hoisted function, not a render-time access or mutation.
+    void refreshCurrentDraftPair();
+  }
+
+  function changeBacklogPanel(panel: "tasks" | "detail" | "markdown"): void {
+    if (canvasVisible && panel !== "markdown") setCanvasPanel(panel);
+    else setBacklogPanel(panel);
+    if (panel === "markdown") {
+      openBacklog();
+      if (selectedKind !== "backlog") {
+        if (editorIsDirty || saveBusy) {
+          setReviewNavigationNotice(
+            "Your document input is retained. Return to Planning to Save or Discard before editing backlog Markdown.",
+          );
+        } else selectDocument("backlog");
+      }
+    }
   }
 
   function openCanvas(): void {
@@ -906,8 +953,10 @@ export default function ProjectWorkspace({
         : { ...current, [selectedProject.id]: createCanvasState() },
     );
     setCanvasProjectId(selectedProject.id);
+    setBacklogProjectId(null);
     onWideReviewChange(true);
     onProjectViewChange?.("canvas");
+    void refreshCurrentDraftPair();
   }
 
   // Rail requests are events, not a second controlled navigation state mirrored
@@ -917,6 +966,7 @@ export default function ProjectWorkspace({
     navigate(next: ProjectView) {
       if (!selectedProject) return;
       if (next === "canvas") openCanvas();
+      else if (next === "backlog") openBacklog();
       else if (next === "review") enterFinalReview();
       else returnToPlanning();
     },
@@ -928,13 +978,16 @@ export default function ProjectWorkspace({
       setReviewNavigationNotice(
         "Resolve the current local edit before switching files. Your unsaved work has been kept.",
       );
-      returnToPlanning();
+      if (selectionRef.current.kind === "backlog" || taskEditsPending) openBacklog();
+      else returnToPlanning();
       reviewFocusTarget.current = selectionRef.current.kind;
       return;
     }
     void refreshCurrentDraftPair();
-    returnToPlanning();
+    if (kind === "backlog") openBacklog();
+    else returnToPlanning();
     selectDocument(kind);
+    if (kind === "backlog") setBacklogPanel("markdown");
     setPrimaryRegion(kind === "backlog" ? "backlog" : "files");
     reviewFocusTarget.current = kind;
   }
@@ -1047,10 +1100,7 @@ export default function ProjectWorkspace({
   }
 
   function observeBacklogTaskSnapshot(snapshot: BacklogTaskDocument): void {
-    if (
-      selectionRef.current.projectId !== selectedProjectId ||
-      selectionRef.current.kind !== "backlog"
-    ) {
+    if (selectionRef.current.projectId !== selectedProjectId) {
       return;
     }
     const currentDocuments = documentsRef.current;
@@ -1076,6 +1126,10 @@ export default function ProjectWorkspace({
     });
     const visibleBacklog = updatedDocuments?.backlog;
     if (!visibleBacklog || visibleBacklog.revision_number < snapshot.revision_number) return;
+
+    // Saved task heads advance even while PROJECT.md or chat is visible. Only
+    // reconcile the text editor when it actually owns BACKLOG.md.
+    if (selectionRef.current.kind !== "backlog") return;
 
     if (editorContentRef.current === currentBacklog.content) {
       updateEditorContent(visibleBacklog.content);
@@ -1462,7 +1516,8 @@ export default function ProjectWorkspace({
     const kind = documentOptions.find((option) => option.filename === filename)?.kind;
     if (!kind || !selectedProjectId) return;
     setPrimaryRegion(kind === "backlog" ? "backlog" : "files");
-    returnToPlanning();
+    if (kind === "backlog") openBacklog();
+    else returnToPlanning();
     if (kind !== selectedKind && (editorIsDirty || taskEditsPending)) {
       setReviewNavigationNotice(
         "Your local edits are kept. Save or resolve them, then open the proposal's file and its conflict history to compare/reapply.",
@@ -1580,6 +1635,7 @@ export default function ProjectWorkspace({
       }
       setSelectedKind("project");
       setCanvasProjectId(null);
+      setBacklogProjectId(null);
       setWorkspaceStage("planning");
       onProjectViewChange?.("planning");
       setReturnToFinalReview(false);
@@ -1636,6 +1692,7 @@ export default function ProjectWorkspace({
     onOpenWorkspace();
     setSelectedKind("project");
     setCanvasProjectId(null);
+    setBacklogProjectId(null);
     setWorkspaceStage("planning");
     onProjectViewChange?.("planning");
     setReturnToFinalReview(false);
@@ -1671,6 +1728,7 @@ export default function ProjectWorkspace({
     setSelectedProjectId(null);
     setSelectedProjectSnapshot(null);
     setCanvasProjectId(null);
+    setBacklogProjectId(null);
     setWorkspaceStage("planning");
     setReturnToFinalReview(false);
     onWideReviewChange(false);
@@ -1702,10 +1760,9 @@ export default function ProjectWorkspace({
   }
 
   function selectDocument(kind: DocumentKind): void {
-    if (saveBusy || taskEditsPending || approvalBusy || editorIsDirty || !documents) return;
+    if (saveBusy || approvalBusy || editorIsDirty || documentCascade || !documents) return;
     invalidateDetailRequest();
     setSelectedKind(kind);
-    if (kind === "backlog") setBacklogPanel("tasks");
     selectionRef.current = { projectId: selectedProjectId, kind };
     setStaleEditorRevision(null);
     updateEditorContent(documents[kind].content);
@@ -1726,20 +1783,21 @@ export default function ProjectWorkspace({
     event: ReactKeyboardEvent<HTMLButtonElement>,
     currentKind: DocumentKind,
   ): void {
-    const currentIndex = documentOptions.findIndex((option) => option.kind === currentKind);
+    const planningOptions = documentOptions.filter((option) => option.kind !== "backlog");
+    const currentIndex = planningOptions.findIndex((option) => option.kind === currentKind);
     let nextIndex: number | null = null;
     if (event.key === "ArrowRight") {
-      nextIndex = (currentIndex + 1) % documentOptions.length;
+      nextIndex = (currentIndex + 1) % planningOptions.length;
     } else if (event.key === "ArrowLeft") {
-      nextIndex = (currentIndex - 1 + documentOptions.length) % documentOptions.length;
+      nextIndex = (currentIndex - 1 + planningOptions.length) % planningOptions.length;
     } else if (event.key === "Home") {
       nextIndex = 0;
     } else if (event.key === "End") {
-      nextIndex = documentOptions.length - 1;
+      nextIndex = planningOptions.length - 1;
     }
     if (nextIndex === null) return;
     event.preventDefault();
-    const nextKind = documentOptions[nextIndex].kind;
+    const nextKind = planningOptions[nextIndex].kind;
     selectDocument(nextKind);
     document.getElementById(`${instanceId}-document-tab-${nextKind}`)?.focus();
   }
@@ -2105,7 +2163,11 @@ export default function ProjectWorkspace({
     }
   }
 
-  async function saveDraft(): Promise<void> {
+  async function saveDraft(confirmation?: {
+    content: string;
+    expectedRevision: number;
+    hash: string;
+  }): Promise<void> {
     if (
       !selectedProject ||
       !currentDocument ||
@@ -2118,11 +2180,12 @@ export default function ProjectWorkspace({
       return;
     const projectId = selectedProject.id;
     const kind = selectedKind;
-    const submittedContent = editorContent;
+    const submittedContent = confirmation?.content ?? editorContent;
     // A dirty editor may have been based on an older head when a background
     // reload discovered another tab's save. Do not silently promote its write
     // to the new head: the server must record a conflict proposal instead.
-    const expectedRevision = staleEditorRevision ?? currentDocument.revision_number;
+    const expectedRevision =
+      confirmation?.expectedRevision ?? staleEditorRevision ?? currentDocument.revision_number;
     invalidateDetailRequest();
     // Any earlier history request may complete after the write. Its result cannot
     // describe the saved head, even when the panel happened to be loading already.
@@ -2141,6 +2204,7 @@ export default function ProjectWorkspace({
         body: {
           expected_revision: expectedRevision,
           content: submittedContent,
+          ...(confirmation ? { confirmed_content_sha256: confirmation.hash } : {}),
         },
       });
       if (
@@ -2174,8 +2238,20 @@ export default function ProjectWorkspace({
       }
     } catch (saveFailure) {
       if (!mounted.current) return;
-      if (saveFailure instanceof ApiError && saveFailure.status === 401) {
+      const preview = backlogPreviewFrom(saveFailure);
+      if (kind === "backlog" && preview && preview.expected_revision === expectedRevision) {
+        setDocumentCascade({ preview, content: submittedContent, expectedRevision });
+      } else if (saveFailure instanceof ApiError && saveFailure.status === 401) {
         onSessionExpired();
+      } else if (
+        kind === "backlog" &&
+        saveFailure instanceof ApiError &&
+        saveFailure.status === 409 &&
+        (!isRecord(saveFailure.payload) || !isRecord(saveFailure.payload.latest))
+      ) {
+        setSaveError(
+          `${errorMessage(saveFailure)} Your input is retained; no newer saved head was supplied.`,
+        );
       } else if (saveFailure instanceof ApiError && saveFailure.status === 409) {
         if (selectionRef.current.projectId !== projectId || selectionRef.current.kind !== kind)
           return;
@@ -2396,7 +2472,8 @@ export default function ProjectWorkspace({
     void loadPairApprovalStatus(selectedProject.id, approvalStatus.approval_next_cursor);
   }
 
-  const planningTitleId = workspaceStage === "planning" && !canvasVisible ? pageTitleId : undefined;
+  const planningTitleId =
+    workspaceStage === "planning" && !canvasVisible && !backlogVisible ? pageTitleId : undefined;
   const PlanningHeading = planningTitleId ? "h1" : "h2";
   const pairStateLabel =
     approvalStatusLoading || pairRefreshBusy
@@ -2465,6 +2542,7 @@ export default function ProjectWorkspace({
             setSaveError("");
             setSaveNotice("");
             setConflictNotice("");
+            setDocumentCascade(null);
           }}
         >
           Discard
@@ -2479,7 +2557,8 @@ export default function ProjectWorkspace({
             taskEditsPending ||
             approvalBusy ||
             pairRefreshBusy ||
-            !csrfToken
+            !csrfToken ||
+            documentCascade !== null
           }
           icon="save"
           onClick={() => void saveDraft()}
@@ -2492,6 +2571,41 @@ export default function ProjectWorkspace({
   ) : null;
   const documentFeedback = (
     <div className="document-feedback" aria-label="Document feedback">
+      {documentCascade ? (
+        <section role="alert" className="grid gap-3 rounded-lg border border-line p-3">
+          <h4 className="font-semibold">Also make these tasks Draft?</h4>
+          <ul>
+            {documentCascade.preview.demoted_tasks.map((task) => (
+              <li key={task.id}>
+                {task.id} · {task.title}
+              </li>
+            ))}
+          </ul>
+          <p>
+            Nothing has been saved. Confirm saves the Markdown edit and affected tasks together.
+          </p>
+          <div className="flex gap-2">
+            <Button
+              disabled={saveBusy}
+              onClick={() => {
+                const pending = documentCascade;
+                setDocumentCascade(null);
+                void saveDraft({
+                  content: pending.content,
+                  expectedRevision: pending.expectedRevision,
+                  hash: pending.preview.content_sha256,
+                });
+              }}
+              type="button"
+            >
+              Confirm changes
+            </Button>
+            <Button disabled={saveBusy} onClick={() => setDocumentCascade(null)} type="button">
+              Cancel
+            </Button>
+          </div>
+        </section>
+      ) : null}
       {editorIsOversize ? (
         <p className="text-sm text-danger" role="alert">
           This draft exceeds the 128 KiB limit. Shorten it before saving.
@@ -2707,7 +2821,7 @@ export default function ProjectWorkspace({
       <div className="workspace-surface" hidden={view === "projects"}>
         <header
           className="workbench-heading"
-          hidden={workspaceStage !== "planning" || canvasVisible}
+          hidden={workspaceStage !== "planning" || canvasVisible || backlogVisible}
         >
           <PlanningHeading className="app-page-title" id={planningTitleId} tabIndex={-1}>
             Planning
@@ -2854,12 +2968,20 @@ export default function ProjectWorkspace({
               hidden={navigationRef !== undefined}
             >
               <Button
-                aria-pressed={!canvasVisible && workspaceStage === "planning"}
+                aria-pressed={!canvasVisible && !backlogVisible && workspaceStage === "planning"}
                 icon="document"
                 onClick={returnToPlanning}
                 type="button"
               >
                 Planning
+              </Button>
+              <Button
+                aria-pressed={backlogVisible}
+                icon="document"
+                onClick={openBacklog}
+                type="button"
+              >
+                Backlog
               </Button>
               <Button
                 aria-pressed={!canvasVisible && workspaceStage === "final-review"}
@@ -2870,23 +2992,69 @@ export default function ProjectWorkspace({
                 Review and downloads
               </Button>
               <Button aria-pressed={canvasVisible} icon="canvas" onClick={openCanvas} type="button">
-                Sample canvas
+                Canvas
               </Button>
             </nav>
 
-            {canvasVisible ? (
-              <CardCanvas
+            <div hidden={!backlogVisible && !canvasVisible}>
+              <BacklogPlanning
                 key={selectedProject.id}
-                state={canvasMemories[selectedProject.id] ?? createCanvasState()}
-                onChange={reportCanvasChange}
+                canEditTasks={Boolean(
+                  csrfToken &&
+                  !(
+                    selectedKind === "backlog" &&
+                    (editorIsDirty || staleEditorRevision !== null)
+                  ) &&
+                  !saveBusy &&
+                  !approvalBusy &&
+                  !pairRefreshBusy &&
+                  !documentsLoading &&
+                  !createBusy &&
+                  !documentCascade,
+                )}
+                csrfToken={csrfToken}
+                instanceId={instanceId}
+                markdownPanelId={`${instanceId}-backlog-markdown-panel`}
+                onPanelChange={changeBacklogPanel}
+                onPendingChange={setTaskEditsPending}
+                memory={taskMemory}
+                onMemoryChange={setTaskMemory}
+                onSessionExpired={onSessionExpired}
+                onSnapshotObserved={observeBacklogTaskSnapshot}
+                panel={canvasVisible ? canvasPanel : backlogPanel}
+                projectId={selectedProject.id}
+                revisionNumber={documents.backlog.revision_number}
+                savedContent={documents.backlog.content}
+                savedContentSha256={documents.backlog.content_sha256}
+                canvasActive={canvasVisible}
+                exampleActive={
+                  (canvasMemories[selectedProject.id]?.activeBoardId ?? "backlog") !== "backlog"
+                }
+                renderCanvas={(controller) => (
+                  <CardCanvas
+                    state={canvasMemories[selectedProject.id] ?? createCanvasState()}
+                    onChange={reportCanvasChange}
+                    projectId={selectedProject.id}
+                    csrfToken={csrfToken}
+                    onSessionExpired={onSessionExpired}
+                    backlog={controller}
+                  />
+                )}
               />
+            </div>
+            {reviewNavigationNotice ? (
+              <p aria-live="polite" role="status" className="p-3 text-copy-muted">
+                {reviewNavigationNotice}
+              </p>
             ) : null}
             <nav
               aria-label="Workspace regions"
               className="workbench-surface-switch"
               data-stage={workspaceStage}
               hidden={
-                canvasVisible || (navigationRef !== undefined && workspaceStage === "final-review")
+                canvasVisible ||
+                backlogVisible ||
+                (navigationRef !== undefined && workspaceStage === "final-review")
               }
             >
               <Button
@@ -2916,7 +3084,11 @@ export default function ProjectWorkspace({
                   ? "inspection"
                   : undefined
               }
-              hidden={canvasVisible}
+              hidden={
+                canvasVisible ||
+                (backlogVisible && (backlogPanel !== "markdown" || selectedKind !== "backlog"))
+              }
+              data-backlog={backlogVisible || undefined}
             >
               <div className="workspace-work" id={`${instanceId}-work-region`}>
                 {workspaceStage === "planning" && returnToFinalReview ? (
@@ -2932,11 +3104,6 @@ export default function ProjectWorkspace({
                       Return to final review
                     </button>
                   </div>
-                ) : null}
-                {reviewNavigationNotice ? (
-                  <p aria-live="polite" className="mt-3 text-sm text-amber-100" role="status">
-                    {reviewNavigationNotice}
-                  </p>
                 ) : null}
 
                 {workspaceStage === "final-review" ? (
@@ -2966,7 +3133,7 @@ export default function ProjectWorkspace({
                 <section
                   aria-labelledby={`${instanceId}-pair-approval-title`}
                   className="pair-review"
-                  hidden={workspaceStage !== "planning" || !pairReviewOpen}
+                  hidden={workspaceStage !== "planning" || !pairReviewOpen || backlogVisible}
                 >
                   <div
                     className="workbench-panel pair-review-content grid min-w-0 gap-4 p-4"
@@ -3338,7 +3505,7 @@ export default function ProjectWorkspace({
                       {pairApprovalUsable ? (
                         <Button
                           icon="document"
-                          onClick={() => selectDocument("backlog")}
+                          onClick={openBacklog}
                           disabled={saveBusy || approvalBusy || taskEditsPending || editorIsDirty}
                         >
                           Plan the backlog
@@ -3397,36 +3564,48 @@ export default function ProjectWorkspace({
                 >
                   <header className="workbench-section-heading">
                     <h2 id={`${instanceId}-documents-title`}>Documents</h2>
-                    <span className="text-xs text-copy-muted">3 saved files</span>
+                    <span className="text-xs text-copy-muted">
+                      {backlogVisible ? "BACKLOG.md" : "Project & Agent rules"}
+                    </span>
                   </header>
                   <div className="workbench-panel document-panel">
+                    {!backlogVisible && selectedKind === "backlog" ? (
+                      <p role="status" className="p-3 text-copy-muted">
+                        Backlog input is retained.{" "}
+                        <Button
+                          onClick={() => {
+                            openBacklog();
+                            setBacklogPanel("markdown");
+                          }}
+                          type="button"
+                        >
+                          Back to Backlog to Save or Discard
+                        </Button>
+                      </p>
+                    ) : null}
                     <div
                       aria-label="Draft document switcher"
                       className="workbench-tab-strip"
                       role="tablist"
-                      hidden={workspaceStage !== "planning"}
+                      hidden={workspaceStage !== "planning" || backlogVisible}
                     >
-                      {documentOptions.map((option) => (
-                        <TabButton
-                          aria-controls={`${instanceId}-document-panel`}
-                          selected={selectedKind === option.kind}
-                          className="workbench-tab"
-                          id={`${instanceId}-document-tab-${option.kind}`}
-                          key={option.kind}
-                          onKeyDown={(event) => handleDocumentTabKeyDown(event, option.kind)}
-                          onClick={() => selectDocument(option.kind)}
-                          type="button"
-                          disabled={
-                            saveBusy ||
-                            taskEditsPending ||
-                            approvalBusy ||
-                            editorIsDirty ||
-                            !documents
-                          }
-                        >
-                          {option.label}
-                        </TabButton>
-                      ))}
+                      {documentOptions
+                        .filter((option) => option.kind !== "backlog")
+                        .map((option) => (
+                          <TabButton
+                            aria-controls={`${instanceId}-document-panel`}
+                            selected={selectedKind === option.kind}
+                            className="workbench-tab"
+                            id={`${instanceId}-document-tab-${option.kind}`}
+                            key={option.kind}
+                            onKeyDown={(event) => handleDocumentTabKeyDown(event, option.kind)}
+                            onClick={() => selectDocument(option.kind)}
+                            type="button"
+                            disabled={saveBusy || approvalBusy || editorIsDirty || !documents}
+                          >
+                            {option.label}
+                          </TabButton>
+                        ))}
                     </div>
 
                     <div
@@ -3434,38 +3613,13 @@ export default function ProjectWorkspace({
                       className="document-content"
                       id={`${instanceId}-document-panel`}
                       role="tabpanel"
-                      hidden={workspaceStage !== "planning"}
+                      hidden={
+                        workspaceStage !== "planning" ||
+                        (!backlogVisible && selectedKind === "backlog")
+                      }
                     >
                       {documentTools}
                       {documentFeedback}
-                      {selectedKind === "backlog" && selectedProject ? (
-                        <BacklogPlanning
-                          canEditTasks={Boolean(
-                            csrfToken &&
-                            !editorIsDirty &&
-                            staleEditorRevision === null &&
-                            !saveBusy &&
-                            !approvalBusy &&
-                            !pairRefreshBusy &&
-                            !documentsLoading &&
-                            !createBusy,
-                          )}
-                          csrfToken={csrfToken}
-                          instanceId={instanceId}
-                          markdownPanelId={`${instanceId}-backlog-markdown-panel`}
-                          onPanelChange={setBacklogPanel}
-                          onPendingChange={setTaskEditsPending}
-                          memory={taskMemory}
-                          onMemoryChange={setTaskMemory}
-                          onSessionExpired={onSessionExpired}
-                          onSnapshotObserved={observeBacklogTaskSnapshot}
-                          panel={backlogPanel}
-                          projectId={selectedProject.id}
-                          revisionNumber={currentDocument.revision_number}
-                          savedContent={currentDocument.content}
-                          savedContentSha256={currentDocument.content_sha256}
-                        />
-                      ) : null}
 
                       <div
                         aria-label={
@@ -3501,7 +3655,10 @@ export default function ProjectWorkspace({
                             setApprovalError("");
                             setApprovalValidationErrors({});
                           }}
-                          readOnly={selectedKind === "backlog" && taskEditsPending}
+                          readOnly={
+                            selectedKind === "backlog" &&
+                            (taskEditsPending || documentCascade !== null)
+                          }
                           spellCheck={false}
                           value={editorContent}
                         />

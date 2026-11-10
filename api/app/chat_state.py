@@ -12,7 +12,12 @@ from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.audit import record_audit
-from app.backlog_markdown import BacklogValidationError, parse_backlog, validate_backlog_write
+from app.backlog_markdown import (
+    BacklogValidationError,
+    evaluate_backlog_cascade,
+    parse_backlog,
+    validate_backlog_write,
+)
 from app.chat_protocol import MAX_EVENTS, MAX_PRIOR_TURNS, digest, require
 from app.chat_references import capture_references, resolve_context
 from app.dependencies import AuthenticatedActor, load_active_actor
@@ -225,6 +230,10 @@ def import_proposals(
                 prior = base_tasks.get(item.id.casefold())
                 if prior is not None and prior.status != item.status:
                     raise BacklogValidationError("Agent proposals cannot change human readiness.")
+            if evaluate_backlog_cascade(base.content, content).demoted_tasks:
+                raise BacklogValidationError(
+                    "Dependency proposals requiring Draft changes must be reapplied by a human."
+                )
         require(document.head_revision_number < MAX_REVISION_NUMBER or observed.id != base.id)
         prepared.append((document, base, observed, content))
     result = []

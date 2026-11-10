@@ -72,7 +72,8 @@ function navigateTo(
     | "Projects"
     | "Planning"
     | "Review & downloads"
-    | "Sample canvas Demo"
+    | "Canvas"
+    | "Backlog"
     | "Accounts"
     | "Account security",
 ) {
@@ -202,7 +203,8 @@ describe("account access", () => {
       "page",
     );
     expect(screen.queryByText("Open a project to start planning.")).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "Sample canvas Demo" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Canvas" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Backlog" })).toBeInTheDocument();
     navigateTo("Projects");
     expect(screen.getByRole("button", { name: "Open project New plan" })).toHaveAttribute(
       "aria-pressed",
@@ -267,7 +269,7 @@ describe("account access", () => {
       const openProject = await screen.findByRole("button", { name: "Open project Working plan" });
       expect(screen.queryByRole("button", { name: "Workspace" })).not.toBeInTheDocument();
       expect(screen.queryByRole("button", { name: "Planning" })).not.toBeInTheDocument();
-      expect(screen.queryByRole("button", { name: /Sample canvas/ })).not.toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Canvas" })).not.toBeInTheDocument();
       expect(screen.getByText("Open a project to start planning.")).toBeInTheDocument();
       fireEvent.click(openProject);
       expect(
@@ -303,8 +305,8 @@ describe("account access", () => {
       fireEvent.click(screen.getByRole("button", { name: "Send" }));
       await waitFor(() => expect(sendSignal).toBeDefined());
       const requestCount = fetchMock.mock.calls.length;
-      navigateTo("Sample canvas Demo");
-      expect(screen.getByRole("heading", { name: "Sample canvas", level: 1 })).toBeInTheDocument();
+      navigateTo("Canvas");
+      expect(screen.getByRole("heading", { name: "Canvas", level: 1 })).toBeInTheDocument();
       expect(screen.getByRole("region", { name: "Sample canvas fixture" })).toBeInTheDocument();
       expect(layout).toHaveAttribute("hidden");
       expect(layout).toHaveClass("workspace-layout--planning");
@@ -351,8 +353,12 @@ describe("account access", () => {
       expect(editor).toHaveValue("# Unsent project decisions\n");
       fireEvent.click(screen.getByRole("button", { name: "Conversation" }));
       expect(screen.getByRole("textbox", { name: "Message tech-lead" })).toBe(composer);
-      expect(fetchMock.mock.calls).toHaveLength(requestCount);
-      navigateTo("Sample canvas Demo");
+      expect(
+        fetchMock.mock.calls
+          .slice(requestCount)
+          .every(([, init]) => !init?.method || init.method === "GET"),
+      ).toBe(true);
+      navigateTo("Canvas");
       expect(canvasFixture.state).toBe(retainedCanvas);
       expect(canvasFixture.state!.boards[boardId].viewport).toEqual({ x: 42, y: -30, zoom: 0.8 });
       expect(sendSignal?.aborted).toBe(false);
@@ -394,8 +400,8 @@ describe("account access", () => {
       expect(layout).toHaveAttribute("data-region", "work");
       const agentsTab = within(finalReview).getByRole("tab", { name: "AGENTS.md" });
       fireEvent.click(agentsTab);
-      navigateTo("Sample canvas Demo");
-      expect(screen.getByRole("heading", { name: "Sample canvas", level: 1 })).toHaveAttribute(
+      navigateTo("Canvas");
+      expect(screen.getByRole("heading", { name: "Canvas", level: 1 })).toHaveAttribute(
         "id",
         "app-page-title",
       );
@@ -774,10 +780,11 @@ describe("account access", () => {
     fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
     fireEvent.click(await screen.findByRole("button", { name: "Open project Task edit plan" }));
     await screen.findByRole("textbox", { name: "Edit PROJECT.md" });
-    fireEvent.click(screen.getByRole("tab", { name: "Backlog" }));
+    navigateTo("Backlog");
     fireEvent.click(
       await screen.findByRole("button", { name: "Select task TASK-201: Draft task" }),
     );
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "Task title" })).toBeEnabled());
     fireEvent.change(screen.getByRole("textbox", { name: "Task title" }), {
       target: { value: "Unsent task idea" },
     });
@@ -785,6 +792,9 @@ describe("account access", () => {
     navigateTo("Accounts");
     navigateTo("Account security");
     navigateTo("Planning");
+    expect(taskTitle).toBeInTheDocument();
+    expect(taskTitle.closest("[hidden]")).not.toBeNull();
+    navigateTo("Backlog");
     expect(screen.getByRole("textbox", { name: "Task title" })).toBe(taskTitle);
     expect(taskTitle).toHaveValue("Unsent task idea");
     fireEvent.click(screen.getByRole("button", { name: "Sign out" }));

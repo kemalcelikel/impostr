@@ -9,6 +9,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response, status
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from pydantic import BaseModel
 from sqlalchemy import Engine, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -19,6 +21,7 @@ from app.admin import router as admin_router
 from app.attachments import router as attachments_router
 from app.auth import router as auth_router
 from app.backlog_tasks import router as backlog_tasks_router
+from app.canvas_layouts import router as canvas_layouts_router
 from app.chat import router as chat_router
 from app.chat_broker import UnixBroker
 from app.chat_dispatch import Dispatcher
@@ -119,11 +122,27 @@ def create_app(
     api_router.include_router(projects_router)
     api_router.include_router(project_documents_router)
     api_router.include_router(backlog_tasks_router)
+    api_router.include_router(canvas_layouts_router)
     api_router.include_router(document_pair_approvals_router)
     api_router.include_router(project_approval_manifests_router)
     api_router.include_router(chat_router)
     api_router.include_router(attachments_router)
     application.include_router(api_router)
+
+    @application.exception_handler(RequestValidationError)
+    async def private_write_validation(request: Request, exc: RequestValidationError) -> Response:
+        if request.method in {"POST", "PUT"} and any(
+            part in request.url.path
+            for part in ("/documents/", "/backlog/tasks", "/canvas/layouts/")
+        ):
+            # Pydantic includes submitted input (sometimes the whole model) in
+            # errors. Draft comparison belongs only in authorized preview/conflict
+            # responses, never a generic schema/size validation error.
+            return JSONResponse(
+                status_code=422,
+                content={"detail": "The submitted document, task or layout has invalid fields."},
+            )
+        return await request_validation_exception_handler(request, exc)
 
     @application.middleware("http")
     async def disable_api_caching(

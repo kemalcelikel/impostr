@@ -41,6 +41,7 @@ From the repository root, when relevant:
 - Whitespace: `git diff --check` (focus paths when unrelated work is dirty).
 - Native helper tests: `/usr/bin/python3 -B -m unittest discover -s scripts -p 'test_imp025_*.py'`
 
+Listed commands are available checks, not mandatory gates for every task.
 Use the root backlog parser/helper, not the nested toolkit's sprint defaults.
 Native candidate/fixture checks retain their exact-input and cleanup requirements.
 
@@ -48,7 +49,7 @@ Web checks use the existing `web/Dockerfile` **checks** target with pinned
 Node22.17.0/npm10.9.2. Run checks sequentially, not parallel build/test containers.
 For disposable check containers use `--cpus=1 --memory=1536m --memory-swap=1536m`.
 Inside `/web`: `npm run build` and
-`npm run test -- src/canvasState.test.ts src/CardCanvas.test.tsx src/ProjectWorkspace.test.tsx --maxWorkers=1 --no-file-parallelism`.
+`npm run test -- src/canvasState.test.ts src/CardCanvas.test.tsx src/useCanvasLayouts.test.tsx src/BacklogPlanning.test.tsx src/ProjectWorkspace.test.tsx --maxWorkers=1 --no-file-parallelism`.
 Use existing ESLint/Prettier for changed files. Do not use incompatible host Node24/npm11.
 
 ## Code and environment conventions
@@ -62,11 +63,17 @@ Use existing ESLint/Prettier for changed files. Do not use incompatible host Nod
   immutable. `/workspaces` is a disposable API mirror, not the agent workspace.
 - Preserve the application's authorization, data and worker-isolation contracts in
   PROJECT.md. Shared Playwright is not OS-confined; do not use its incidental host access.
+- Backlog changes start in `api/app/backlog_markdown.py`, `backlog_tasks.py` and
+  `project_documents.py`; frontend shared task state lives in `BacklogPlanning.tsx`
+  and `ProjectWorkspace.tsx`, with types in `backlogState.ts`. Reuse existing parsing,
+  saved-head reconciliation and conflict recovery when extracting shared editing state. Canvas components/state
+  are in `web/src/CardCanvas.tsx` and `canvasState.ts`; `useCanvasLayouts.ts` owns
+  layout loading/saving against `api/app/canvas_layouts.py`. Seeds are examples, not tasks.
 
 ## Git and task state
 
-- Work on the owner-selected branch, currently `redesign`; do not use the old
-  batch's branch or sprint fields as instructions to switch.
+- Keep the current checkout branch unless the owner authorizes a switch; do not use
+  old batch branch or sprint fields as instructions to switch.
 - Inspect status, intended diff and recent history before Git writes. Stage only
   intended files/hunks. Commit, push or change branches only when authorized.
 - Subagents do not write Git or change task state. No merges, force pushes, history

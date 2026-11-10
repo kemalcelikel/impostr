@@ -1,109 +1,134 @@
 import { describe, expect, it } from "vitest";
 import {
+  backlogEdges,
   canvasEdges,
   changeCanvasNodes,
   changeCanvasViewport,
   createCanvasState,
+  dependencyPositions,
   moveCanvasCard,
+  projectBacklogBoard,
   selectCanvasCard,
   switchCanvasBoard,
   updateCanvasBoard,
   MAX_CANVAS_ZOOM,
 } from "./canvasState";
-import { sampleHierarchy, sampleLayouts } from "./canvasSeeds";
+import type { BacklogTask } from "./BacklogPlanning";
 
-describe("sample canvas state", () => {
-  it("moves only visual coordinates and rejects topology/content replacement events", () => {
-    const state = createCanvasState();
-    const board = state.boards.ideas;
-    const hierarchy = structuredClone(sampleHierarchy);
-    const edges = canvasEdges("ideas");
-    const selected = selectCanvasCard(board, "ideas-shape");
-    const moved = moveCanvasCard(selected, 20, -20);
-    const attemptedEdit = changeCanvasNodes(moved, [
-      { type: "remove", id: "ideas-root" },
-      { type: "add", item: { ...board.nodes[0], id: "unexpected" } },
-      { type: "replace", id: "ideas-shape", item: { ...board.nodes[0], id: "ideas-shape" } },
+function task(
+  id: string,
+  dependencies: string[] = [],
+  status: BacklogTask["status"] = "-",
+): BacklogTask {
+  return {
+    id,
+    dependencies,
+    status,
+    title: `Title ${id}`,
+    body: "**Depends on:** None\n",
+    acceptance: null,
+    verification: null,
+    ready: status === " ",
+    eligible: status === " " && !dependencies.length,
+    waiting_on: dependencies,
+  };
+}
+
+describe("project canvas state", () => {
+  it("projects all multiple, isolated and protected tasks with prerequisite → dependent edges", () => {
+    const tasks = [
+      task("T-001"),
+      task("T-002"),
+      task("T-003", ["t-001", "T-002"]),
+      task("T-004", [], "x"),
+    ];
+    const board = projectBacklogBoard(createCanvasState().boards.backlog, tasks, "T-003", true);
+    expect(board.nodes.map((node) => node.id)).toEqual(tasks.map((item) => item.id));
+    expect(backlogEdges(tasks).map(({ source, target }) => [source, target])).toEqual([
+      ["T-001", "T-003"],
+      ["T-002", "T-003"],
     ]);
-
-    expect(attemptedEdit).toBe(moved);
-    expect(moved.nodes.find((node) => node.id === "ideas-shape")?.position).toEqual({
-      x: 400,
-      y: 280,
-    });
-    expect(moved.nodes.map((node) => ({ id: node.id, data: node.data }))).toEqual(
-      board.nodes.map((node) => ({ id: node.id, data: node.data })),
-    );
-    expect(moved.nodes.find((node) => node.id === "ideas-root")).toEqual(board.nodes[0]);
-    expect(board.nodes.find((node) => node.id === "ideas-shape")?.position).toEqual({
-      x: 380,
-      y: 300,
-    });
-    expect(sampleHierarchy).toEqual(hierarchy);
-    expect(canvasEdges("ideas")).toEqual(edges);
-    expect(moved.viewport).toBe(board.viewport);
+    expect(board.nodes.filter((node) => node.selected).map((node) => node.id)).toEqual(["T-003"]);
+    const positions = dependencyPositions(tasks);
+    expect(positions["T-003"].x).toBeGreaterThan(positions["T-001"].x);
+    expect(dependencyPositions(tasks)).toEqual(positions);
   });
 
-  it("retains independent positions, selection and controlled viewport across tab switches", () => {
+  it("preserves manual positions on refresh and adds a new dependent without rearranging", () => {
+    const initial = projectBacklogBoard(
+      createCanvasState().boards.backlog,
+      [task("T-001"), task("T-002")],
+      "T-001",
+      true,
+    );
+    const moved = moveCanvasCard(initial, 80, -40);
+    const next = projectBacklogBoard(
+      moved,
+      [task("T-001", [], " "), task("T-002", ["T-001"]), task("T-003", ["T-001"])],
+      "T-003",
+      true,
+    );
+    expect(next.nodes[0].position).toEqual(moved.nodes[0].position);
+    expect(next.nodes[1].position).toEqual(moved.nodes[1].position);
+    expect(next.nodes[2].position.x).toBe(moved.nodes[0].position.x + 340);
+    expect(next.nodes[0].data.task?.status).toBe(" ");
+  });
+
+  it("ignores topology replacement/deletion and moves only coordinates, including protected tasks", () => {
+    const original = projectBacklogBoard(
+      createCanvasState().boards.backlog,
+      [task("T-001", [], "x")],
+      "T-001",
+      false,
+    );
+    const moved = moveCanvasCard(original, 20, -20);
+    expect(
+      changeCanvasNodes(moved, [
+        { type: "remove", id: "T-001" },
+        { type: "replace", id: "T-001", item: { ...original.nodes[0], id: "other" } },
+      ]),
+    ).toBe(moved);
+    expect(moved.nodes[0].data).toBe(original.nodes[0].data);
+    expect(moved.nodes[0].position).toEqual({ x: 20, y: -20 });
+    expect(
+      changeCanvasNodes(moved, [{ type: "position", id: "T-001", position: { x: NaN, y: 1 } }]),
+    ).toBe(moved);
+    expect(changeCanvasViewport(moved, { x: Infinity, y: 0, zoom: 1 })).toBe(moved);
+    expect(changeCanvasViewport(moved, { x: 0, y: 0, zoom: 500 }).viewport.zoom).toBe(
+      MAX_CANVAS_ZOOM,
+    );
+  });
+
+  it("keeps example layouts, single selection and viewport independent across tabs", () => {
     const original = createCanvasState();
-    let state = updateCanvasBoard(original, "ideas", (board) =>
-      changeCanvasViewport(moveCanvasCard(selectCanvasCard(board, "ideas-root"), 40, 20), {
+    const state = updateCanvasBoard(original, "dataflow", (board) =>
+      changeCanvasViewport(moveCanvasCard(selectCanvasCard(board, "ingest"), 40, 20), {
         x: -155,
         y: 82,
         zoom: 0.9,
       }),
     );
-    const ideas = state.boards.ideas;
-    state = switchCanvasBoard(state, "journey");
-    state = updateCanvasBoard(state, "journey", (board) =>
-      changeCanvasViewport(moveCanvasCard(selectCanvasCard(board, "journey-explore"), -20, 60), {
-        x: 73,
-        y: -50,
-        zoom: 0.4,
-      }),
-    );
-    const journey = state.boards.journey;
-    state = switchCanvasBoard(state, "ideas");
-
-    expect(state.boards.ideas).toBe(ideas);
-    expect(state.boards.ideas.viewport).toEqual({ x: -155, y: 82, zoom: 0.9 });
-    expect(state.boards.ideas.nodes.filter((node) => node.selected).map((node) => node.id)).toEqual(
-      ["ideas-root"],
-    );
-    expect(state.boards.journey).toBe(journey);
-    expect(state.boards.release).toBe(original.boards.release);
-    expect(switchCanvasBoard(state, "missing")).toBe(state);
-    const fresh = createCanvasState();
-    expect(fresh.boards.ideas.viewport).toEqual(sampleLayouts.ideas.viewport);
-    expect(fresh.boards.ideas.nodes[0].position).toEqual({ x: 0, y: 150 });
-    expect(fresh.boards.ideas.nodes.some((node) => node.selected)).toBe(false);
-  });
-
-  it("keeps finite views and single selection when library events arrive", () => {
-    const original = createCanvasState().boards.ideas;
-    const selected = changeCanvasNodes(original, [
-      { type: "select", id: "ideas-root", selected: true },
-      { type: "select", id: "ideas-shape", selected: true },
-      { type: "dimensions", id: "ideas-shape", dimensions: { width: 300, height: 250 } },
+    const switched = switchCanvasBoard(switchCanvasBoard(state, "activity"), "dataflow");
+    expect(switched.boards.dataflow).toBe(state.boards.dataflow);
+    expect(switched.boards.activity).toBe(original.boards.activity);
+    expect(switched.boards.dataflow.nodes[0].position).toEqual({ x: 40, y: 20 });
+    const selected = changeCanvasNodes(original.boards.activity, [
+      { type: "select", id: "request", selected: true },
+      { type: "select", id: "approve", selected: true },
     ]);
     expect(selected.nodes.filter((node) => node.selected).map((node) => node.id)).toEqual([
-      "ideas-shape",
+      "approve",
     ]);
-    expect(selected.nodes.find((node) => node.id === "ideas-shape")?.measured).toEqual({
-      width: 300,
-      height: 250,
-    });
-    expect(
-      changeCanvasNodes(selected, [
-        { type: "position", id: "ideas-root", position: { x: NaN, y: 1 } },
-      ]),
-    ).toBe(selected);
-    expect(changeCanvasViewport(selected, { x: Infinity, y: 0, zoom: 1 })).toBe(selected);
-    expect(changeCanvasViewport(selected, { x: 0, y: 0, zoom: 500 }).viewport.zoom).toBe(
-      MAX_CANVAS_ZOOM,
-    );
     expect(selectCanvasCard(selected, "missing")).toBe(selected);
-    const cleared = selectCanvasCard(selected, "");
-    expect(moveCanvasCard(cleared, 20, 0)).toBe(cleared);
+    expect(
+      moveCanvasCard(selectCanvasCard(selected, ""), 20, 0).nodes.some((node) => node.selected),
+    ).toBe(false);
+    expect(canvasEdges("activity").map(({ source, target }) => [source, target])).toEqual([
+      ["request", "review"],
+      ["review", "approve"],
+      ["review", "decline"],
+      ["approve", "close"],
+      ["decline", "close"],
+    ]);
   });
 });
