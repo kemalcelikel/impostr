@@ -441,6 +441,64 @@ def test_generated_import_conflict_provenance_and_human_readiness(chat_setup):
         assert db.get(ChatTurn, next_turn).state == "interrupted"
 
 
+def test_agent_dependency_proposal_cannot_indirectly_demote_human_readiness(chat_setup):
+    client, engine, headers, project, base, conv, broker, dispatcher = chat_setup
+    path = f"/api/projects/{project}/documents/backlog"
+    head = client.get(path).json()
+    tasks = (
+        "\n## [-] CAS-1 — Cascade root\n**Depends on:** None\n"
+        "\n## [-] CAS-2 — Cascade child\n**Depends on:** CAS-1\n"
+        "\n## [-] CAS-3 — Draft prerequisite\n**Depends on:** None\n"
+    )
+    added = client.put(
+        path,
+        json={"expected_revision": head["revision_number"], "content": head["content"] + tasks},
+        headers=headers,
+    )
+    assert added.status_code == 200
+    ready_content = (
+        added.json()["content"]
+        .replace("## [-] CAS-1", "## [ ] CAS-1")
+        .replace("## [-] CAS-2", "## [ ] CAS-2")
+    )
+    ready = client.put(
+        path,
+        json={"expected_revision": added.json()["revision_number"], "content": ready_content},
+        headers=headers,
+    )
+    assert ready.status_code == 200
+    turn_id = uuid.UUID(submit(chat_setup).json()["id"])
+    with Session(engine) as db:
+        capture = db.get(ChatTurn, turn_id).payload["documents"]["BACKLOG.md"]
+    candidate = ready_content.replace(
+        "## [ ] CAS-1 — Cascade root\n**Depends on:** None",
+        "## [ ] CAS-1 — Cascade root\n**Depends on:** CAS-3",
+    )
+    broker.add(
+        "completed",
+        {
+            "proposals": [
+                {
+                    "filename": "BACKLOG.md",
+                    "base_sha256": capture["sha256"],
+                    "content": candidate,
+                    "origin": "agent",
+                    "approval": False,
+                }
+            ]
+        },
+    )
+    dispatcher.tick()
+    assert client.get(path).json()["content"] == ready_content
+    assert client.get(path).json()["revision_number"] == ready.json()["revision_number"]
+    with Session(engine) as db:
+        assert db.get(ChatTurn, turn_id).state == "interrupted"
+        assert (
+            db.scalar(select(AgentDocumentProposal).where(AgentDocumentProposal.turn_id == turn_id))
+            is None
+        )
+
+
 def test_uncertain_committed_dispatch_is_not_retried(chat_setup):
     _, engine, _, _, _, _, broker, dispatcher = chat_setup
     turn_id = uuid.UUID(submit(chat_setup).json()["id"])

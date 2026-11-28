@@ -5,10 +5,18 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type ReactNode,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import { ApiError, apiRequest } from "./api";
+import { ApiError, apiRequest, backlogPreviewFrom, type BacklogPreview } from "./api";
 import { Badge, Button, Disclosure, Input } from "./ui/controls";
+import {
+  bodyWithDependencies,
+  hasDependencyLine,
+  isEditableStatus,
+  suggestedTaskId,
+  taskStatusLabel,
+} from "./backlogState";
 
 type BacklogTaskStatus = "-" | " " | "~" | "x" | "!";
 type EditableTaskStatus = "-" | " ";
@@ -40,12 +48,21 @@ export type BacklogTaskDocument = {
   };
 };
 
-type TaskDraft = {
+export type TaskDraft = {
   taskId: string;
   title: string;
   body: string;
   dependencies: string;
   status: EditableTaskStatus;
+};
+type TaskWrite = {
+  expected_revision: number;
+  title: string;
+  body: string;
+  id?: string;
+  dependencies?: string[];
+  status?: EditableTaskStatus;
+  confirmed_content_sha256?: string;
 };
 
 export type TaskMemory = {
@@ -54,6 +71,8 @@ export type TaskMemory = {
   baseTask?: BacklogTask;
   revision?: number;
   conflict?: TaskConflict;
+  creating?: boolean;
+  selectedTaskId?: string;
 };
 
 type TaskConflict = {
@@ -83,19 +102,33 @@ type BacklogPlanningProps = {
   onSessionExpired: () => void;
   memory?: TaskMemory;
   onMemoryChange?: (snapshot: TaskMemory) => void;
+  /** Render snapshot/state only. Controller actions must be forwarded to event
+   * handlers, never invoked by the presentation's render or effects. */
+  renderCanvas?: (controller: BacklogCanvasController) => ReactNode;
+  canvasActive?: boolean;
+  exampleActive?: boolean;
+};
+
+export type BacklogCanvasController = {
+  snapshot: BacklogTaskDocument | null;
+  loadState: "loading" | "ready" | "error";
+  selectedTaskId: string | null;
+  semanticEditsAllowed: boolean;
+  pending: boolean;
+  createdTaskIds?: readonly string[];
+  selectTask: (task: BacklogTask) => void;
+  createTask: (prerequisite?: string) => void;
+  editDependencies: (target: string, dependencies: string[]) => void;
+  openMarkdown: () => void;
 };
 const ignoreTaskMemory: (snapshot: TaskMemory) => void = () => {};
 
 const MAX_DOCUMENT_BYTES = 128 * 1024;
 const taskStatuses: readonly BacklogTaskStatus[] = ["-", " ", "~", "x", "!"];
-const taskPanels: readonly BacklogPanel[] = ["tasks", "detail", "markdown"];
+const taskPanels: readonly BacklogPanel[] = ["tasks", "markdown"];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
-}
-
-function isEditableStatus(status: BacklogTaskStatus): status is EditableTaskStatus {
-  return status === "-" || status === " ";
 }
 
 function parseBacklogTaskDocument(value: unknown): BacklogTaskDocument {
@@ -181,21 +214,6 @@ function isDocumentConflict(error: ApiError): boolean {
   );
 }
 
-function taskStatusLabel(status: BacklogTaskStatus): string {
-  switch (status) {
-    case "-":
-      return "Draft";
-    case " ":
-      return "Ready";
-    case "~":
-      return "In progress · runner-managed";
-    case "x":
-      return "Complete · runner-managed";
-    case "!":
-      return "Blocked · runner-managed";
-  }
-}
-
 function dependenciesFromText(value: string): string[] {
   return value
     .split(",")
@@ -225,12 +243,6 @@ function draftMatchesTask(draft: TaskDraft | null, task: BacklogTask | null): bo
     dependencies.length === task.dependencies.length &&
     dependencies.every((dependency, index) => dependency === task.dependencies[index])
   );
-}
-
-function hasDependencyLine(body: string): boolean {
-  return body
-    .split(/\r\n|\r|\n/)
-    .some((line) => /^[ \t]*(?:\*\*)?Depends on:(?:\*\*)?[ \t]*/.test(line));
 }
 
 function bodyForTaskUpdate(body: string, originalBody: string, dependencies: string[]): string {
@@ -266,6 +278,9 @@ export default function BacklogPlanning({
   onSessionExpired,
   memory,
   onMemoryChange = ignoreTaskMemory,
+  renderCanvas,
+  canvasActive = false,
+  exampleActive = false,
 }: BacklogPlanningProps) {
   const generatedId = `${instanceId}-${useId().replace(/[^A-Za-z0-9_-]/g, "")}`;
   const taskListId = `${generatedId}-task-list`;
@@ -278,7 +293,7 @@ export default function BacklogPlanning({
   const [retryNumber, setRetryNumber] = useState(0);
   const retained = memory?.projectId === projectId ? memory : undefined;
   const [selectedTaskId, setSelectedTaskIdState] = useState<string | null>(
-    retained?.draft?.taskId ?? null,
+    retained?.selectedTaskId ?? retained?.draft?.taskId ?? null,
   );
   const [baseTask, setBaseTaskState] = useState<BacklogTask | null>(retained?.baseTask ?? null);
   const [draft, setDraftState] = useState<TaskDraft | null>(retained?.draft ?? null);
@@ -286,8 +301,22 @@ export default function BacklogPlanning({
   const [taskBusy, setTaskBusy] = useState(false);
   const [taskError, setTaskError] = useState("");
   const [taskNotice, setTaskNotice] = useState("");
+  const [creating, setCreating] = useState(retained?.creating ?? false);
+  const creatingRef = useRef(retained?.creating ?? false);
+  const [createdTaskIds, setCreatedTaskIds] = useState<string[]>([]);
+  const [dependencySearch, setDependencySearch] = useState("");
+  const [listSearch, setListSearch] = useState("");
+  const [cascade, setCascade] = useState<{
+    preview: BacklogPreview;
+    attempted: TaskDraft;
+    task: BacklogTask | null;
+    body: TaskWrite;
+  } | null>(null);
+  const titleInputRef = useRef<HTMLInputElement>(null);
   const snapshotRef = useRef<BacklogTaskDocument | null>(null);
-  const selectedTaskIdRef = useRef<string | null>(retained?.draft?.taskId ?? null);
+  const selectedTaskIdRef = useRef<string | null>(
+    retained?.selectedTaskId ?? retained?.draft?.taskId ?? null,
+  );
   const baseTaskRef = useRef<BacklogTask | null>(retained?.baseTask ?? null);
   const baseRevisionRef = useRef<number | null>(retained?.revision ?? null);
   const draftRef = useRef<TaskDraft | null>(retained?.draft ?? null);
@@ -312,6 +341,8 @@ export default function BacklogPlanning({
   useEffect(() => {
     onMemoryChange({
       projectId,
+      selectedTaskId: selectedTaskId ?? undefined,
+      creating,
       ...(conflict ? { conflict } : {}),
       ...(draft && (formIsDirty || conflict)
         ? {
@@ -321,8 +352,18 @@ export default function BacklogPlanning({
           }
         : {}),
     });
-  }, [onMemoryChange, projectId, draft, baseTask, formIsDirty, revisionNumber, conflict]);
-  const taskPending = formIsDirty || conflict !== null || taskBusy;
+  }, [
+    onMemoryChange,
+    projectId,
+    draft,
+    baseTask,
+    formIsDirty,
+    revisionNumber,
+    conflict,
+    selectedTaskId,
+    creating,
+  ]);
+  const taskPending = formIsDirty || conflict !== null || taskBusy || cascade !== null;
   const snapshotMatchesMarkdown = Boolean(
     taskDocument &&
     taskDocument.revision_number === revisionNumber &&
@@ -351,14 +392,15 @@ export default function BacklogPlanning({
   );
   const canSaveDraft = Boolean(
     taskActionsAllowed &&
+    !cascade &&
     draft &&
     formIsDirty &&
     !titleError &&
     !bodyTooLarge &&
     (conflict === null ||
       (conflict.state === "ready" &&
-        conflict.latestTask !== null &&
-        isEditableStatus(conflict.latestTask.status) &&
+        (creating ||
+          (conflict.latestTask !== null && isEditableStatus(conflict.latestTask.status))) &&
         conflict.reapplyRevision === taskDocument?.revision_number)),
   );
 
@@ -399,6 +441,7 @@ export default function BacklogPlanning({
     } = {},
   ): void {
     const previousDocument = snapshotRef.current;
+    if (previousDocument && incoming.revision_number < previousDocument.revision_number) return;
     const previousBase = baseTaskRef.current;
     const previousDraft = draftRef.current;
     const previousConflict = conflictRef.current;
@@ -425,9 +468,11 @@ export default function BacklogPlanning({
     }
 
     updateTaskDocument(incoming);
-    updateSelectedTaskId(nextTaskId);
+    updateSelectedTaskId(creatingRef.current && mode !== "save" ? null : nextTaskId);
 
     if (mode === "save") {
+      creatingRef.current = false;
+      setCreating(false);
       updateBaseTask(latestTask, incoming.revision_number);
       updateDraft(latestTask ? draftFromTask(latestTask) : null);
       updateConflict(null);
@@ -612,7 +657,14 @@ export default function BacklogPlanning({
   }, [panel, railOpen, selectedTaskId, taskDocument]);
 
   function selectTask(task: BacklogTask): void {
-    if (taskBusyRef.current || formIsDirty || conflictRef.current !== null) return;
+    if (taskBusyRef.current || formIsDirty || conflictRef.current !== null || cascade) {
+      setTaskNotice(
+        "Your input is retained. Save or discard this task edit before selecting another task or changing connections. Layout movement is still available.",
+      );
+      return;
+    }
+    creatingRef.current = false;
+    setCreating(false);
     updateSelectedTaskId(task.id);
     updateBaseTask(task, snapshotRef.current?.revision_number ?? revisionNumber);
     updateDraft(draftFromTask(task));
@@ -622,6 +674,57 @@ export default function BacklogPlanning({
     focusDetailAfterSelectionRef.current = true;
     onPanelChange("detail");
   }
+
+  function createTask(prerequisite?: string): void {
+    if (!taskActionsAllowed || taskPending) {
+      setTaskNotice(
+        "Save or discard the retained input before creating another task. Layout movement is still available.",
+      );
+      return;
+    }
+    const dependencies = prerequisite ? [prerequisite] : [];
+    creatingRef.current = true;
+    setCreating(true);
+    updateSelectedTaskId(null);
+    updateBaseTask(null, snapshotRef.current?.revision_number ?? revisionNumber);
+    updateDraft({
+      taskId: suggestedTaskId(taskDocument?.tasks ?? []),
+      title: "",
+      body: bodyWithDependencies("", dependencies),
+      dependencies: dependencies.join(", "),
+      status: "-",
+    });
+    setTaskError("");
+    setTaskNotice("New Draft · not saved yet. Its permanent ID can be adjusted before creation.");
+    onPanelChange("detail");
+  }
+
+  function editDependencies(target: string, dependencies: string[]): void {
+    const task = snapshotRef.current?.tasks.find((item) => item.id === target);
+    if (!task || !taskActionsAllowed || !isEditableStatus(task.status)) {
+      setTaskError(
+        "The dependent task is read-only or the saved backlog is not ready for editing.",
+      );
+      return;
+    }
+    if (taskPending) {
+      setTaskNotice(
+        "Your input is retained. Save or discard this task edit before changing connections. Layout movement is still available.",
+      );
+      return;
+    }
+    selectTask(task);
+    const attempted = draftFromTask(task)!;
+    attempted.dependencies = dependencies.join(", ");
+    if (hasDependencyLine(attempted.body))
+      attempted.body = bodyWithDependencies(attempted.body, dependencies);
+    updateDraft(attempted);
+    void saveTaskDraft(attempted, task);
+  }
+
+  useLayoutEffect(() => {
+    if (creating && panel === "detail") titleInputRef.current?.focus();
+  }, [creating, panel]);
 
   async function reloadConflictLatest(
     requestNumber: number,
@@ -693,13 +796,17 @@ export default function BacklogPlanning({
     }
   }
 
-  async function saveTaskDraft(attempted: TaskDraft, taskAtSubmit: BacklogTask): Promise<void> {
+  async function saveTaskDraft(
+    attempted: TaskDraft,
+    taskAtSubmit: BacklogTask | null,
+    confirmedBody?: TaskWrite,
+  ): Promise<void> {
     const currentSnapshot = snapshotRef.current;
     if (
       !currentSnapshot ||
       !taskActionsAllowed ||
       taskBusyRef.current ||
-      !isEditableStatus(taskAtSubmit.status)
+      (taskAtSubmit !== null && !isEditableStatus(taskAtSubmit.status))
     ) {
       return;
     }
@@ -711,35 +818,53 @@ export default function BacklogPlanning({
     ) {
       return;
     }
-    const expectedRevision = activeConflict?.reapplyRevision ?? currentSnapshot.revision_number;
+    const expectedRevision =
+      confirmedBody?.expected_revision ??
+      activeConflict?.reapplyRevision ??
+      currentSnapshot.revision_number;
     const dependencies = dependenciesFromText(attempted.dependencies);
-    const body = bodyForTaskUpdate(attempted.body, taskAtSubmit.body, dependencies);
+    const semanticBody =
+      taskAtSubmit === null || hasDependencyLine(attempted.body)
+        ? bodyWithDependencies(attempted.body, dependencies)
+        : attempted.body;
+    const body = bodyForTaskUpdate(semanticBody, taskAtSubmit?.body ?? "", dependencies);
+    const requestBody: TaskWrite = confirmedBody ?? {
+      expected_revision: expectedRevision,
+      title: attempted.title,
+      body,
+      ...(creatingRef.current
+        ? { id: attempted.taskId }
+        : { dependencies, status: attempted.status }),
+    };
     const requestNumber = ++writeRequestNumberRef.current;
+    const creatingAtSubmit = creatingRef.current;
     taskBusyRef.current = true;
     setTaskBusy(true);
     setTaskError("");
     setTaskNotice("");
     try {
       const payload = await apiRequest<unknown>(
-        `${taskPath(projectId)}/${encodeURIComponent(attempted.taskId)}`,
+        creatingRef.current
+          ? taskPath(projectId)
+          : `${taskPath(projectId)}/${encodeURIComponent(attempted.taskId)}`,
         {
-          method: "PUT",
+          method: creatingRef.current ? "POST" : "PUT",
           csrfToken,
-          body: {
-            expected_revision: expectedRevision,
-            title: attempted.title,
-            body,
-            dependencies,
-            status: attempted.status,
-          },
+          body: requestBody,
         },
       );
       if (!mountedRef.current || requestNumber !== writeRequestNumberRef.current) return;
+      setCascade(null);
       const saved = parseBacklogTaskDocument(payload);
       const savedTask = saved.tasks.find((task) => task.id === attempted.taskId);
       if (!savedTask) {
         throw new Error("The saved task was not returned. Reload the backlog before continuing.");
       }
+      if (creatingAtSubmit) setCreatedTaskIds((current) => [...current, savedTask.id]);
+      // Even if a newer head arrived during POST, creation already succeeded.
+      // Subsequent conflict recovery must edit the permanent task, never repeat POST.
+      creatingRef.current = false;
+      setCreating(false);
       const latestKnown = snapshotRef.current;
       if (latestKnown && latestKnown.revision_number > saved.revision_number) {
         const latestTask = latestKnown.tasks.find((task) => task.id === attempted.taskId) ?? null;
@@ -775,7 +900,10 @@ export default function BacklogPlanning({
       setTaskError("");
     } catch (failure) {
       if (!mountedRef.current || requestNumber !== writeRequestNumberRef.current) return;
-      if (failure instanceof ApiError && failure.status === 401) {
+      const preview = backlogPreviewFrom(failure);
+      if (preview && preview.expected_revision === expectedRevision) {
+        setCascade({ preview, attempted, task: taskAtSubmit, body: requestBody });
+      } else if (failure instanceof ApiError && failure.status === 401) {
         onSessionExpiredRef.current();
       } else if (
         failure instanceof ApiError &&
@@ -815,14 +943,21 @@ export default function BacklogPlanning({
 
   function submitTaskForm(event: FormEvent<HTMLFormElement>): void {
     event.preventDefault();
-    if (!draft || !baseTask || !canSaveDraft) return;
+    if (!draft || (!baseTask && !creating) || !canSaveDraft) return;
+    if (creating && !/^[A-Za-z][A-Za-z0-9_-]*-\d+$/.test(draft.taskId)) {
+      setTaskError("Use a permanent task ID such as TASK-001 (letter prefix, hyphen and digits).");
+      return;
+    }
     void saveTaskDraft(draft, baseTask);
   }
 
   function updateDraftField<K extends keyof TaskDraft>(key: K, value: TaskDraft[K]): void {
     const current = draftRef.current;
-    if (!current || taskBusyRef.current) return;
-    updateDraft({ ...current, [key]: value });
+    if (!current || taskBusyRef.current || cascade) return;
+    const next = { ...current, [key]: value };
+    if (key === "dependencies" && (creating || hasDependencyLine(next.body)))
+      next.body = bodyWithDependencies(next.body, dependenciesFromText(next.dependencies));
+    updateDraft(next);
     setTaskError("");
     setTaskNotice("");
     const currentConflict = conflictRef.current;
@@ -839,6 +974,9 @@ export default function BacklogPlanning({
     updateBaseTask(savedTask ?? null, snapshotRef.current?.revision_number ?? null);
     updateDraft(savedTask ? draftFromTask(savedTask) : null);
     updateConflict(null);
+    setCascade(null);
+    creatingRef.current = false;
+    setCreating(false);
     setTaskError("");
     setTaskNotice("");
   }
@@ -869,8 +1007,8 @@ export default function BacklogPlanning({
     if (
       !currentConflict ||
       currentConflict.state !== "ready" ||
-      !currentConflict.latestTask ||
-      !isEditableStatus(currentConflict.latestTask.status) ||
+      (!creating &&
+        (!currentConflict.latestTask || !isEditableStatus(currentConflict.latestTask.status))) ||
       !currentSnapshot ||
       currentSnapshot.revision_number !== revisionNumber ||
       !canEditTasks
@@ -913,6 +1051,12 @@ export default function BacklogPlanning({
     setLoadState("loading");
     setRetryNumber((number) => number + 1);
   }
+
+  useEffect(() => {
+    const refresh = () => setRetryNumber((number) => number + 1);
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, []);
 
   const summary = taskDocument?.summary;
   const statusSummary = taskDocument ? (
@@ -961,9 +1105,31 @@ export default function BacklogPlanning({
     </section>
   ) : null;
 
+  const canvasController: BacklogCanvasController = {
+    snapshot: taskDocument,
+    loadState,
+    selectedTaskId,
+    semanticEditsAllowed: taskActionsAllowed && !taskPending,
+    pending: taskPending,
+    createdTaskIds,
+    selectTask,
+    createTask,
+    editDependencies,
+    openMarkdown: () => onPanelChange("markdown"),
+  };
+  // This presentation reads state only; CardCanvas forwards the ref-backed task
+  // actions exclusively to input/connection events. No ref is read in render.
+  // eslint-disable-next-line react-hooks/refs -- Event-only actions cross an opaque presentation callback; it does not invoke them.
+  const canvasSurface = renderCanvas?.(canvasController);
+
   return (
-    <section aria-labelledby={`${generatedId}-heading`} className="backlog-planning">
-      <header className="backlog-heading">
+    <section
+      aria-labelledby={`${generatedId}-heading`}
+      className="backlog-planning"
+      data-canvas={canvasActive || undefined}
+      data-example={(canvasActive && exampleActive) || undefined}
+    >
+      <header className="backlog-heading" hidden={canvasActive}>
         <div className="min-w-0">
           <h4 className="text-sm font-semibold" id={`${generatedId}-heading`}>
             Task list and details
@@ -1001,16 +1167,29 @@ export default function BacklogPlanning({
           >
             {loadState === "loading" ? "Loading tasks…" : "Reload task list"}
           </Button>
+          <Button
+            icon="plus"
+            disabled={!taskActionsAllowed || taskPending}
+            onClick={() => createTask()}
+            type="button"
+          >
+            New task
+          </Button>
         </div>
       </header>
 
-      <div aria-label="Backlog view" className="backlog-view-choice" role="group">
+      <div
+        aria-label="Backlog view"
+        className="backlog-view-choice"
+        role="group"
+        hidden={canvasActive}
+      >
         {taskPanels.map((item) => (
           <Button
             aria-controls={
               item === "tasks" ? taskListId : item === "detail" ? taskDetailId : markdownId
             }
-            aria-pressed={panel === item}
+            aria-pressed={item === "tasks" ? panel !== "markdown" : panel === item}
             className="workbench-surface-choice"
             variant="ghost"
             id={`${generatedId}-view-${item}`}
@@ -1019,12 +1198,12 @@ export default function BacklogPlanning({
             onKeyDown={(event) => handlePanelKeyDown(event, item)}
             type="button"
           >
-            {item === "tasks" ? "Tasks" : item === "detail" ? "Detail" : "Markdown"}
+            {item === "tasks" ? "List" : "Markdown"}
           </Button>
         ))}
       </div>
 
-      {statusSummary}
+      {!canvasActive ? statusSummary : null}
 
       {!canEditTasks ? (
         <p
@@ -1068,7 +1247,66 @@ export default function BacklogPlanning({
           {taskNotice}
         </p>
       ) : null}
-      {conflict && panel !== "detail" ? (
+      {taskPending && !taskBusy && !cascade ? (
+        <div className="flex flex-wrap items-center gap-2">
+          <p role="status" className="text-sm text-copy-muted">
+            Input retained · Save or Discard in the detail panel before other semantic edits. Pan
+            and move remain available.
+          </p>
+          {panel !== "detail" && (!canvasActive || !exampleActive) ? (
+            <Button onClick={() => onPanelChange("detail")} type="button">
+              Continue task edit
+            </Button>
+          ) : null}
+        </div>
+      ) : null}
+      {cascade && (!canvasActive || !exampleActive) ? (
+        <section
+          role="alert"
+          className="grid gap-3 rounded-lg border border-line bg-surface-raised p-3"
+        >
+          <h5 className="font-semibold">Also make these tasks Draft?</h5>
+          <ul>
+            {cascade.preview.demoted_tasks.map((task) => (
+              <li key={task.id}>
+                {task.id} · {task.title}
+              </li>
+            ))}
+          </ul>
+          <p className="text-sm text-copy-muted">
+            Nothing has been saved. Confirm saves this edit and the affected tasks together.
+          </p>
+          <div className="flex gap-2">
+            <Button
+              disabled={taskBusy || !taskActionsAllowed}
+              onClick={() => {
+                const pending = cascade;
+                setCascade(null);
+                void saveTaskDraft(pending.attempted, pending.task, {
+                  ...pending.body,
+                  confirmed_content_sha256: pending.preview.content_sha256,
+                });
+              }}
+              type="button"
+            >
+              Confirm changes
+            </Button>
+            <Button
+              disabled={taskBusy}
+              onClick={() => {
+                setCascade(null);
+                setTaskNotice(
+                  "Confirmation cancelled. Your input is retained; the graph still shows the saved backlog.",
+                );
+              }}
+              type="button"
+            >
+              Cancel
+            </Button>
+          </div>
+        </section>
+      ) : null}
+      {conflict && panel !== "detail" && (!canvasActive || !exampleActive) ? (
         <Button
           aria-controls={taskDetailId}
           className="justify-self-start"
@@ -1095,15 +1333,21 @@ export default function BacklogPlanning({
       ) : null}
 
       <div
-        className="backlog-layout"
+        className={`backlog-layout ${canvasActive ? "backlog-layout--canvas" : ""}`}
         data-panel={panel}
         data-rail={railOpen ? "open" : "closed"}
-        hidden={panel === "markdown"}
+        hidden={!canvasActive && panel === "markdown"}
       >
+        {renderCanvas ? (
+          <div className="backlog-canvas" hidden={!canvasActive}>
+            {canvasSurface}
+          </div>
+        ) : null}
         <aside
           aria-labelledby={`${generatedId}-task-list-title`}
           className="backlog-rail min-w-0"
           id={taskListId}
+          hidden={canvasActive}
         >
           <div className="flex min-w-0 items-baseline justify-between gap-2 border-b border-line pb-3">
             <h5
@@ -1118,10 +1362,12 @@ export default function BacklogPlanning({
               {taskDocument?.tasks.length ?? 0}
             </span>
           </div>
-          <p className="py-3 text-xs leading-5 text-copy-muted">
-            Select a task to edit its title, body, and dependencies. Only draft and ready are
-            human-settable.
-          </p>
+          <Input
+            aria-label="Search task list by title or ID"
+            className="my-3"
+            value={listSearch}
+            onChange={(event) => setListSearch(event.target.value)}
+          />
           {taskDocument && taskDocument.tasks.length === 0 && snapshotMatchesMarkdown ? (
             <p className="rounded-lg border border-line bg-surface-raised p-3 text-sm leading-5 text-copy-muted">
               No tasks in this saved backlog. Open Markdown to review or edit its contents.
@@ -1129,66 +1375,57 @@ export default function BacklogPlanning({
           ) : null}
           {taskDocument && taskDocument.tasks.length > 0 ? (
             <ul className="grid max-h-[55vh] min-w-0 gap-2 overflow-y-auto pr-1">
-              {taskDocument.tasks.map((task) => {
-                const isSelected = selectedTaskId === task.id;
-                const nextStatus: EditableTaskStatus | null =
-                  task.status === "-" ? " " : task.status === " " ? "-" : null;
-                const taskIsEditable = nextStatus !== null;
-                return (
-                  <li className="grid min-w-0 gap-2 border-b border-line py-2" key={task.id}>
-                    <Button
-                      aria-label={`Select task ${task.id}: ${task.title}`}
-                      aria-pressed={isSelected}
-                      className="backlog-task-row"
-                      variant="ghost"
-                      disabled={
-                        !snapshotMatchesMarkdown || formIsDirty || conflict !== null || taskBusy
-                      }
-                      onClick={() => selectTask(task)}
-                      ref={isSelected ? selectedTaskButtonRef : undefined}
-                      type="button"
-                    >
-                      <span className="block break-all font-mono text-xs text-copy-muted">
-                        {task.id}
-                      </span>
-                      <span className="mt-1 block break-words text-sm font-medium">
-                        {task.title}
-                      </span>
-                      <Badge className="mt-2" tone={taskIsEditable ? "info" : "neutral"}>
-                        <span aria-hidden="true">[{task.status}]</span>
-                        {taskStatusLabel(task.status)}
-                      </Badge>
-                      {task.status === " " && !task.eligible ? (
-                        <span className="mt-2 block break-words text-xs leading-5 text-amber-100">
-                          Waiting on {task.waiting_on.join(", ") || "prerequisites"}
-                        </span>
-                      ) : task.eligible ? (
-                        <span className="mt-2 block text-xs text-copy-muted">
-                          Dependency-eligible
-                        </span>
-                      ) : null}
-                    </Button>
-                    {taskIsEditable ? (
+              {taskDocument.tasks
+                .filter((task) =>
+                  `${task.id} ${task.title}`.toLowerCase().includes(listSearch.toLowerCase()),
+                )
+                .map((task) => {
+                  const isSelected = selectedTaskId === task.id;
+                  const nextStatus: EditableTaskStatus | null =
+                    task.status === "-" ? " " : task.status === " " ? "-" : null;
+                  const taskIsEditable = nextStatus !== null;
+                  return (
+                    <li className="grid min-w-0 gap-2 border-b border-line py-2" key={task.id}>
                       <Button
-                        aria-controls={taskDetailId}
-                        aria-label={`Mark ${task.id} ${nextStatus === " " ? "ready" : "draft"}`}
-                        className="workbench-quiet"
+                        aria-label={`Select task ${task.id}: ${task.title}`}
+                        aria-pressed={isSelected}
+                        className="backlog-task-row"
                         variant="ghost"
-                        icon={nextStatus === " " ? "check" : "document"}
-                        disabled={!taskActionsAllowed || taskPending}
-                        onClick={() => toggleTaskStatus(task)}
+                        disabled={
+                          !snapshotMatchesMarkdown || formIsDirty || conflict !== null || taskBusy
+                        }
+                        onClick={() => selectTask(task)}
+                        ref={isSelected ? selectedTaskButtonRef : undefined}
                         type="button"
                       >
-                        Mark {nextStatus === " " ? "ready" : "draft"}
+                        <span className="block break-all font-mono text-xs text-copy-muted">
+                          {task.id}
+                        </span>
+                        <span className="mt-1 block break-words text-sm font-medium">
+                          {task.title}
+                        </span>
+                        <Badge className="mt-2" tone={taskIsEditable ? "info" : "neutral"}>
+                          <span aria-hidden="true">[{task.status}]</span>
+                          {taskStatusLabel(task.status)}
+                        </Badge>
+                        {task.status === " " && !task.eligible ? (
+                          <span className="mt-2 block break-words text-xs leading-5 text-amber-100">
+                            Waiting on {task.waiting_on.join(", ") || "prerequisites"}
+                          </span>
+                        ) : task.eligible ? (
+                          <span className="mt-2 block text-xs text-copy-muted">
+                            Dependency-eligible
+                          </span>
+                        ) : null}
                       </Button>
-                    ) : (
-                      <p className="px-2 pb-1 text-xs leading-5 text-copy-muted">
-                        Runner-managed status · read-only
-                      </p>
-                    )}
-                  </li>
-                );
-              })}
+                      {!taskIsEditable ? (
+                        <p className="px-2 pb-1 text-xs leading-5 text-copy-muted">
+                          Runner-managed status · read-only
+                        </p>
+                      ) : null}
+                    </li>
+                  );
+                })}
             </ul>
           ) : null}
         </aside>
@@ -1197,7 +1434,17 @@ export default function BacklogPlanning({
           aria-labelledby={`${generatedId}-task-detail-title`}
           className="backlog-detail min-w-0"
           id={taskDetailId}
+          hidden={canvasActive && exampleActive}
         >
+          <Button
+            className="backlog-back workbench-quiet"
+            variant="ghost"
+            icon="arrowLeft"
+            onClick={() => onPanelChange("tasks")}
+            type="button"
+          >
+            Back to {canvasActive ? "canvas" : "list"}
+          </Button>
           <div className="flex flex-wrap items-start justify-between gap-3 border-b border-line pb-4">
             <div className="min-w-0">
               <p className="text-sm text-copy-muted">Task details</p>
@@ -1207,7 +1454,11 @@ export default function BacklogPlanning({
                 ref={taskDetailHeadingRef}
                 tabIndex={-1}
               >
-                {detailTask ? `${detailTask.id} · ${detailTask.title}` : "Choose a task"}
+                {creating
+                  ? "New Draft · unsaved"
+                  : detailTask
+                    ? `${detailTask.id} · ${detailTask.title}`
+                    : "Choose a task"}
               </h5>
             </div>
             {detailTask ? (
@@ -1252,7 +1503,7 @@ export default function BacklogPlanning({
               </dl>
             </div>
           ) : null}
-          {!detailTask && taskDocument?.tasks.length ? (
+          {!detailTask && !(creating && displayedDraft) && taskDocument?.tasks.length ? (
             <p className="py-6 text-sm leading-6 text-copy-muted">
               Select a task from the list to see its editable details.
             </p>
@@ -1343,8 +1594,9 @@ export default function BacklogPlanning({
                       <Button
                         icon="history"
                         disabled={
-                          !conflict.latestTask ||
-                          !isEditableStatus(conflict.latestTask.status) ||
+                          (!creating &&
+                            (!conflict.latestTask ||
+                              !isEditableStatus(conflict.latestTask.status))) ||
                           !snapshotMatchesMarkdown ||
                           taskBusy ||
                           !canEditTasks
@@ -1377,11 +1629,12 @@ export default function BacklogPlanning({
                     <Input
                       aria-invalid={Boolean(titleError)}
                       aria-describedby={titleError ? `${generatedId}-task-title-error` : undefined}
-                      disabled={!taskActionsAllowed || !snapshotMatchesMarkdown}
+                      disabled={!taskActionsAllowed || !snapshotMatchesMarkdown || cascade !== null}
                       id={`${generatedId}-task-title`}
                       maxLength={256}
                       onChange={(event) => updateDraftField("title", event.target.value)}
                       required
+                      ref={titleInputRef}
                       value={displayedDraft.title}
                     />
                     {titleError ? (
@@ -1394,27 +1647,99 @@ export default function BacklogPlanning({
                       </p>
                     ) : null}
                   </div>
+                  {creating ? (
+                    <label className="grid gap-2 text-sm">
+                      Permanent task ID
+                      <Input
+                        aria-label="Permanent task ID"
+                        disabled={taskBusy}
+                        value={displayedDraft.taskId}
+                        onChange={(event) => updateDraftField("taskId", event.target.value)}
+                        required
+                      />
+                    </label>
+                  ) : null}
 
                   <div className="grid min-w-0 gap-2">
                     <label
                       className="text-sm font-medium text-foreground"
                       htmlFor={`${generatedId}-task-dependencies`}
                     >
-                      Dependencies · task IDs, comma-separated
+                      Add prerequisite · search title or ID
                     </label>
                     <Input
                       aria-describedby={`${generatedId}-task-dependencies-hint`}
-                      disabled={!taskActionsAllowed || !snapshotMatchesMarkdown}
+                      disabled={!taskActionsAllowed || !snapshotMatchesMarkdown || cascade !== null}
                       id={`${generatedId}-task-dependencies`}
-                      onChange={(event) => updateDraftField("dependencies", event.target.value)}
-                      value={displayedDraft.dependencies}
+                      onChange={(event) => setDependencySearch(event.target.value)}
+                      value={dependencySearch}
                     />
+                    <div className="flex flex-wrap gap-2" aria-label="Selected prerequisites">
+                      {dependenciesFromText(displayedDraft.dependencies).map((dependency) => (
+                        <Button
+                          key={dependency}
+                          disabled={!taskActionsAllowed || cascade !== null}
+                          onClick={() =>
+                            updateDraftField(
+                              "dependencies",
+                              dependenciesFromText(displayedDraft.dependencies)
+                                .filter((item) => item !== dependency)
+                                .join(", "),
+                            )
+                          }
+                          aria-label={`Remove prerequisite ${dependency}`}
+                          type="button"
+                        >
+                          {dependency} ·{" "}
+                          {taskDocument?.tasks.find(
+                            (task) => task.id.toLowerCase() === dependency.toLowerCase(),
+                          )?.title ?? "Unknown task"}{" "}
+                          ×
+                        </Button>
+                      ))}
+                    </div>
+                    {dependencySearch.trim() ? (
+                      <ul className="max-h-40 overflow-y-auto" aria-label="Prerequisite results">
+                        {taskDocument?.tasks
+                          .filter(
+                            (task) =>
+                              task.id.toLowerCase() !== displayedDraft.taskId.toLowerCase() &&
+                              !dependenciesFromText(displayedDraft.dependencies).some(
+                                (dependency) => dependency.toLowerCase() === task.id.toLowerCase(),
+                              ) &&
+                              `${task.id} ${task.title}`
+                                .toLowerCase()
+                                .includes(dependencySearch.toLowerCase()),
+                          )
+                          .map((task) => (
+                            <li key={task.id}>
+                              <Button
+                                disabled={!taskActionsAllowed || cascade !== null}
+                                onClick={() => {
+                                  updateDraftField(
+                                    "dependencies",
+                                    [
+                                      ...dependenciesFromText(displayedDraft.dependencies),
+                                      task.id,
+                                    ].join(", "),
+                                  );
+                                  setDependencySearch("");
+                                }}
+                                aria-label={`Add prerequisite ${task.id}: ${task.title}`}
+                                type="button"
+                              >
+                                {task.id} · {task.title}
+                              </Button>
+                            </li>
+                          ))}
+                      </ul>
+                    ) : null}
                     <p
                       className="text-xs leading-5 text-copy-muted"
                       id={`${generatedId}-task-dependencies-hint`}
                     >
-                      Leave blank for no dependencies. IDs must already exist; the saved backlog
-                      validator rejects unknown tasks and dependency cycles.
+                      A prerequisite points to this dependent task. No chips means no prerequisites;
+                      cycles are rejected when saved.
                     </p>
                   </div>
 
@@ -1427,7 +1752,7 @@ export default function BacklogPlanning({
                     </label>
                     <textarea
                       className="ui-input min-h-56 resize-y py-3 font-mono text-sm leading-6"
-                      disabled={!taskActionsAllowed || !snapshotMatchesMarkdown}
+                      disabled={!taskActionsAllowed || !snapshotMatchesMarkdown || cascade !== null}
                       id={`${generatedId}-task-body`}
                       onChange={(event) => updateDraftField("body", event.target.value)}
                       spellCheck={false}
@@ -1448,10 +1773,27 @@ export default function BacklogPlanning({
                   </div>
 
                   {baseTask && isEditableStatus(baseTask.status) ? (
-                    <p className="text-sm leading-5 text-copy-muted" role="status">
-                      Readiness is changed with the task-row draft/ready control. Current state:{" "}
-                      {taskStatusLabel(displayedDraft.status)}.
-                    </p>
+                    <div className="flex flex-wrap gap-2" aria-label="Selected task readiness">
+                      <Button
+                        aria-label={`Mark ${baseTask.id} ${baseTask.status === "-" ? "ready" : "draft"}`}
+                        disabled={!taskActionsAllowed || taskPending}
+                        onClick={() => toggleTaskStatus(baseTask)}
+                        type="button"
+                      >
+                        Mark {baseTask.status === "-" ? "ready" : "draft"}
+                      </Button>
+                      <Button
+                        disabled={!taskActionsAllowed || taskPending}
+                        onClick={() => createTask(baseTask.id)}
+                        type="button"
+                      >
+                        Add dependent
+                      </Button>
+                      <span className="text-sm text-copy-muted">
+                        {taskStatusLabel(displayedDraft.status)}
+                        {formIsDirty ? " · unsaved" : ""}
+                      </span>
+                    </div>
                   ) : null}
                   <div className="flex min-w-0 flex-wrap items-center gap-3 border-t border-line pt-4">
                     <Button icon="save" variant="primary" disabled={!canSaveDraft} type="submit">
@@ -1459,7 +1801,9 @@ export default function BacklogPlanning({
                         ? "Saving task…"
                         : conflict?.reapplyRevision === taskDocument?.revision_number
                           ? "Save re-applied task edits"
-                          : "Save task changes"}
+                          : creating
+                            ? "Create Draft task"
+                            : "Save task changes"}
                     </Button>
                     <Button
                       disabled={!taskPending || taskBusy}

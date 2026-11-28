@@ -1,7 +1,7 @@
 # Impostr — backlog
 
 Completed specifications and delivery history are in `docs/backlog-completed.md`.
-No runner, branch change or publication is authorized.
+Owner-selected checkout: `backlog-canvas`. No runner or publication is authorized.
 
 ## [!] IMP-002 — Prove safe OpenCode web-session integration
 

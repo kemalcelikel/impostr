@@ -720,8 +720,10 @@ export default function App() {
       ? projectView === "review"
         ? "Review & downloads"
         : projectView === "canvas"
-          ? "Sample canvas"
-          : "Planning"
+          ? "Canvas"
+          : projectView === "backlog"
+            ? "Backlog"
+            : "Planning"
       : destination === "accounts"
         ? "Accounts"
         : destination === "security"
@@ -842,6 +844,33 @@ export default function App() {
                       <Button
                         aria-controls="app-project-surface"
                         aria-current={
+                          destination === "workspace" && projectView === "backlog"
+                            ? "page"
+                            : undefined
+                        }
+                        className="app-nav-row"
+                        onClick={() => navigateProject("backlog")}
+                        variant="ghost"
+                      >
+                        Backlog
+                      </Button>
+                      <Button
+                        aria-controls="app-project-surface"
+                        aria-current={
+                          destination === "workspace" && projectView === "canvas"
+                            ? "page"
+                            : undefined
+                        }
+                        className="app-nav-row"
+                        icon="canvas"
+                        onClick={() => navigateProject("canvas")}
+                        variant="ghost"
+                      >
+                        Canvas
+                      </Button>
+                      <Button
+                        aria-controls="app-project-surface"
+                        aria-current={
                           destination === "workspace" && projectView === "review"
                             ? "page"
                             : undefined
@@ -853,19 +882,6 @@ export default function App() {
                         Review &amp; downloads
                       </Button>
                     </div>
-                    <p className="app-nav-label">Tools</p>
-                    <Button
-                      aria-controls="app-project-surface"
-                      aria-current={
-                        destination === "workspace" && projectView === "canvas" ? "page" : undefined
-                      }
-                      className="app-nav-row"
-                      icon="canvas"
-                      onClick={() => navigateProject("canvas")}
-                      variant="ghost"
-                    >
-                      Sample canvas <span className="app-demo-label">Demo</span>
-                    </Button>
                   </>
                 ) : (
                   <p className="app-project-hint">Open a project to start planning.</p>
@@ -1050,7 +1066,9 @@ export default function App() {
         {pageState === "authenticated" && user ? (
           <>
             <div className="app-content" inert={navigationOpen}>
-              {destination !== "workspace" || projectView === "canvas" ? (
+              {destination !== "workspace" ||
+              projectView === "canvas" ||
+              projectView === "backlog" ? (
                 <h1 className="app-page-title" id="app-page-title" tabIndex={-1}>
                   {currentContext}
                 </h1>
@@ -1112,7 +1130,9 @@ export default function App() {
                   navigationRef={workspaceNavigationRef}
                   onProjectViewChange={reportProjectView}
                   pageTitleId={
-                    destination === "workspace" && projectView !== "canvas"
+                    destination === "workspace" &&
+                    projectView !== "canvas" &&
+                    projectView !== "backlog"
                       ? "app-page-title"
                       : undefined
                   }

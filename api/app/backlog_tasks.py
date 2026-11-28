@@ -116,6 +116,7 @@ class BacklogTaskDraftRequest(_TaskWriteFields):
 
 class BacklogTaskUpdateRequest(_TaskWriteFields):
     status: Literal["-", " "]
+    confirmed_content_sha256: Annotated[str | None, Field(pattern=r"^[0-9a-f]{64}$")] = None
     dependencies: Annotated[
         list[str] | None,
         Field(max_length=MAX_DOCUMENT_BYTES // 5 + 1),
@@ -204,9 +205,15 @@ def _expected_revision_content(
     return _read_revision(db, document, document.head_revision_number)
 
 
-def _document_write_request(expected_revision: int, content: str) -> DocumentWriteRequest:
+def _document_write_request(
+    expected_revision: int, content: str, confirmed_content_sha256: str | None = None
+) -> DocumentWriteRequest:
     try:
-        return DocumentWriteRequest(expected_revision=expected_revision, content=content)
+        return DocumentWriteRequest(
+            expected_revision=expected_revision,
+            content=content,
+            confirmed_content_sha256=confirmed_content_sha256,
+        )
     except ValidationError as exc:
         # Do not echo full Markdown, which may include sensitive project planning.
         raise HTTPException(
@@ -224,11 +231,12 @@ def _save_task_change(
     settings: SettingsDependency,
     expected_revision: int,
     content: str,
+    confirmed_content_sha256: str | None = None,
 ) -> BacklogTaskDocumentView | JSONResponse:
     saved = save_project_document(
         project_id,
         "backlog",
-        _document_write_request(expected_revision, content),
+        _document_write_request(expected_revision, content, confirmed_content_sha256),
         request,
         db,
         actor,
@@ -440,4 +448,5 @@ def update_backlog_task(
         settings=settings,
         expected_revision=payload.expected_revision,
         content=content,
+        confirmed_content_sha256=payload.confirmed_content_sha256,
     )

@@ -16,7 +16,11 @@ from sqlalchemy import Engine, and_, or_, select
 from sqlalchemy.orm import Session
 
 from app.audit import record_audit
-from app.backlog_markdown import BacklogValidationError, validate_backlog_write
+from app.backlog_markdown import (
+    BacklogValidationError,
+    evaluate_backlog_cascade,
+    validate_backlog_write,
+)
 from app.dependencies import CurrentActor, DbSession, SettingsDependency, load_active_actor
 from app.document_contract import (
     DOCUMENT_FILENAMES,
@@ -49,6 +53,7 @@ class DocumentWriteRequest(BaseModel):
         Field(strict=True, ge=1, le=MAX_REVISION_NUMBER),
     ]
     content: str
+    confirmed_content_sha256: Annotated[str | None, Field(pattern=r"^[0-9a-f]{64}$")] = None
 
     @field_validator("content")
     @classmethod
@@ -436,6 +441,7 @@ def save_project_document(
     # The rate-limit commit ended the authentication transaction. Lock and
     # revalidate the actor through the write commit to serialize deactivation.
     active_user = load_active_actor(db, actor, for_update=True)
+    active_user, project = _get_project_and_actor(db, actor, project_id)
     document = _load_document(db, project_id, kind, for_update=True)
     observed = _read_revision(db, document, document.head_revision_number)
     if kind == "backlog":
@@ -497,6 +503,33 @@ def save_project_document(
             },
         )
 
+    content = payload.content
+    if kind == "backlog":
+        # Only evaluate a current, validated base under the write lock. A stale
+        # confirmation above retains original intent, never a broadened cascade.
+        cascade = evaluate_backlog_cascade(observed.content, content)
+        content = cascade.content
+        confirmation_matches = payload.confirmed_content_sha256 == _sha256(content)
+        if not confirmation_matches and (
+            cascade.demoted_tasks or payload.confirmed_content_sha256 is not None
+        ):
+            response: dict[str, object] = {
+                "detail": "Review the additional Draft changes before saving.",
+            }
+            if cascade.demoted_tasks:
+                response["backlog_preview"] = {
+                    "expected_revision": payload.expected_revision,
+                    "content_sha256": _sha256(content),
+                    "content": content,
+                    "demoted_tasks": [
+                        {"id": task.id, "title": task.title} for task in cascade.demoted_tasks
+                    ],
+                }
+            else:
+                response["detail"] = "The confirmation does not match this edit. Review and retry."
+            db.rollback()  # preview changes neither head nor conflict proposals
+            return JSONResponse(status_code=status.HTTP_409_CONFLICT, content=response)
+
     if document.head_revision_number >= MAX_REVISION_NUMBER:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -507,8 +540,8 @@ def save_project_document(
     revision = ProjectDocumentRevision(
         document_id=document.id,
         revision_number=revision_number,
-        content=payload.content,
-        content_sha256=_sha256(payload.content),
+        content=content,
+        content_sha256=_sha256(content),
         origin="human",
         author_user_id=active_user.id,
         template_source=None,

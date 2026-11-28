@@ -71,8 +71,10 @@ For an existing administrator, use the same interactive command with `recover` i
 of `bootstrap`. Do not bootstrap a second first-admin on a restored DB.
 
 For an existing stack, build and migrate using its existing env/project, then recreate
-API/frontdoor. Migration0013 removes extraction fields but keeps originals/history;
-do not edit old migrations or wipe the DB to upgrade.
+API/frontdoor. Migration0014 adds separate canvas layouts; earlier migration0013
+removed extraction fields while keeping originals/history. Do not edit old migrations
+or wipe the DB to upgrade. The live backlog canvas needs the API update and migration,
+not only a frontend rebuild.
 
 For frontend-only changes, keep the existing project, env file and port, and rebuild
 and recreate only the frontdoor. These commands do not restart API/database services:
@@ -131,17 +133,18 @@ scratch, channels and native processes are not backup data.
 
 ### Frontend navigation and theme
 
-After rebuilding the frontend with your existing stack/env as described above, sign in
-and open a project from **Projects**. Its named navigation group offers **Planning**
-and **Review & downloads**; **Sample canvas** is a project-scoped **Demo** under Tools.
+After updating the stack with your existing env/project as described above, sign in
+and open a project from **Projects**. Its named navigation group offers **Planning**,
+**Backlog**, **Canvas** and **Review & downloads**.
 There is no separate global Workspace destination. **Account security** is in the
 lower utility area; administrators also have **Accounts**. Project creation is in the
 **New project** disclosure and opens the newly created project.
 
 Planning has **Documents** and **Conversation** work surfaces, alongside each other
 when space permits and selected through a surface switch at compact widths. Project,
-Agent rules and Backlog are document tabs. **Review pair** opens the saved document-pair
-review; the integrated editor toolbar provides **Save**, **Discard** and **History**.
+Agent rules are document tabs; backlog editing is on the separate **Backlog** project
+page, and the live task graph is on **Canvas**. **Review pair** opens the saved
+document-pair review; the integrated editor toolbar provides **Save**, **Discard** and **History**.
 Final review uses saved-file tabs beside the Approval/downloads surface, with eligibility
 near its actions and additional validation/revision details in a disclosure. **Manage
 PDFs** and PDF limits/privacy details are collapsible near the composer; selected
@@ -157,25 +160,36 @@ unavailable, the current page still honors the choice, but it cannot persist it 
 Frontend updates do not start or restore the foreground provider connection. If chat
 is disconnected after a PC restart, use the existing human-only connection steps above.
 
-### Sample card canvas
+### Project backlog canvas
 
-After rebuilding the frontend with your existing stack/env as described above,
-sign in, open a project and choose **Sample canvas** under Tools. Its three tabs show predefined
-sample boards, not actual directories or tasks.
+After updating API/frontdoor and applying the migration with your existing stack/env,
+sign in and open a project. **Canvas** opens the live Backlog board. Data Flow / ETL
+and Activity / Flowchart are secondary read-only examples, not the current project's
+systems or live metrics.
+
+On Canvas, create a task from its title-first form, review/edit the suggested ID, and
+create it as Draft; **Add dependent** on a card starts a Draft with that prerequisite.
+Select a card to edit it in the shared task editor. The Backlog page offers the same
+tasks/editor and a Markdown view. Find tasks by title or ID; add prerequisites with
+the searchable picker or connect prerequisite output to dependent input. Remove a
+dependency from its connection or editor chip without deleting either task. Reconnect
+from the prerequisite/source end; to change the dependent end, remove and add the
+connection. Drafting a task or connecting a Ready task to a Draft prerequisite may
+demote downstream Ready tasks; review and confirm the preview before that save. Ready
+can be set on the selected task even when prerequisites are Draft. Moving cards changes
+layout only, not backlog Markdown or approval.
+
 Drag a card's header; its body text remains selectable. Background/middle-mouse drag
 or scrolling pans, pinch zooms, and **− / + / Fit view** controls adjust the view.
-Focus the canvas and hold Space to pan over cards. Select a card from the selector,
-then use movement buttons or focus the move group and press arrow keys.
-
-Each project/board retains its positions, selection and zoom during navigation in
-this page session. Refresh resets all samples. Canvas navigation preserves existing
-draft/task/chat state; the existing save/discard rules still apply to project changes.
-There is no card/connection editing, Markdown/directory loading or persistent canvas
-save. Canvas layouts are project-scoped in-page memory and reset on refresh; they do not
-represent or modify live task data. Focused frontend checks and synthetic preview
-spotchecks covered the new UI, not real-data writes, provider acceptance, full Azure
-operation, restore qualification or shared-server behavior. Use the actual Compose
-project, env file and port; frontend-only updates follow the commands above.
+Focus the canvas and hold Space to pan over cards. Use movement buttons or focus the
+move group and press arrow keys as alternatives. Card positions and viewport are
+saved separately per project/board. Layout loading must finish before moving cards; if
+it fails, retry loading before moving. A layout-save failure does not undo a created
+task. Updating an existing installation requires building and recreating API/frontdoor
+and applying the existing Alembic migration command using its actual Compose project
+and env before relying on persisted layouts. Frontend-only updates use the commands
+above. Focused synthetic UI checks do not establish owner-live behavior, actual Azure
+acceptance, restore qualification or shared-server behavior.
 
 ## Private backup
 
@@ -192,7 +206,7 @@ symlinks are refused, not repaired; use a genuinely private location.
 
 The helper uses container `pg_dump`, publishes only completed private archives, and
 doesn't overwrite outputs. It captures originals, users/password hashes/sessions,
-projects, drafts, revisions, approvals, conversations, receipts and deletion tombstones.
+projects, drafts, revisions, approvals, canvas layouts, conversations, receipts and deletion tombstones.
 Provider keys/native process state are not stored. Treat archives as private data.
 64GiB/1800s are engineering bounds, not product quotas.
 

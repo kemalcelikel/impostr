@@ -1158,12 +1158,27 @@ This heading remains beyond the changed dependency value.
         headers=_headers(client),
     )
 
+    assert updated.status_code == 409, updated.text
+    preview = updated.json()["backlog_preview"]
+    assert preview["demoted_tasks"] == [{"id": "TASK-001", "title": "Revised dependent"}]
+    updated = client.put(
+        f"{endpoint}/TASK-001",
+        json={
+            "expected_revision": 1,
+            "status": " ",
+            "title": "Revised dependent",
+            "body": str(task["body"]).replace("Original acceptance.", "Edited acceptance."),
+            "dependencies": ["TASK-3"],
+            "confirmed_content_sha256": preview["content_sha256"],
+        },
+        headers=_headers(client),
+    )
     assert updated.status_code == 200, updated.text
     saved = updated.json()
     expected_content = (
         backlog.replace(
             "## [ ] TASK-001 — Dependent",
-            "## [ ] TASK-001 — Revised dependent",
+            "## [-] TASK-001 — Revised dependent",
             1,
         )
         .replace("Original acceptance.", "Edited acceptance.", 1)
@@ -1174,12 +1189,10 @@ This heading remains beyond the changed dependency value.
     revised_task = _task(saved["tasks"], "TASK-001")
     assert revised_task["dependencies"] == ["TASK-3"]
     assert revised_task["waiting_on"] == ["TASK-3"]
-    assert revised_task["ready"] is True and revised_task["eligible"] is False
+    assert revised_task["ready"] is False and revised_task["eligible"] is False
     root_ready, root_waiting = _root_helper().eligible_items(saved["content"])
     assert root_ready == []
-    assert [(item["title"], dependencies) for item, dependencies in root_waiting] == [
-        ("TASK-001 — Revised dependent", ["TASK-3"])
-    ]
+    assert root_waiting == []
 
 
 def test_task_put_rejects_invalid_unknown_and_cyclic_external_dependencies(

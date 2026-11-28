@@ -173,13 +173,13 @@ describe("human backlog planning", () => {
     const title = screen.getByRole("textbox", { name: "Task title" });
     const views = screen.getByRole("group", { name: "Backlog view" });
     expect(views).toHaveClass("backlog-view-choice");
-    expect(within(views).getByRole("button", { name: "Detail" })).toHaveClass(
+    expect(within(views).getByRole("button", { name: "List" })).toHaveClass(
       "workbench-surface-choice",
     );
     fireEvent.change(title, { target: { value: "Unsent task decisions" } });
     const layout = document.querySelector(".backlog-layout");
     expect(layout).toHaveAttribute("data-panel", "detail");
-    fireEvent.click(screen.getByRole("button", { name: "Tasks" }));
+    fireEvent.click(screen.getByRole("button", { name: "List" }));
     expect(layout).toHaveAttribute("data-panel", "tasks");
     expect(
       screen.getByRole("button", { name: "Select task IMP-102: Ready prerequisite" }),
@@ -187,7 +187,7 @@ describe("human backlog planning", () => {
     fireEvent.click(screen.getByRole("button", { name: "Markdown" }));
     expect(layout).toHaveAttribute("hidden");
     expect(title).toHaveValue("Unsent task decisions");
-    fireEvent.click(screen.getByRole("button", { name: "Detail" }));
+    fireEvent.click(screen.getByRole("button", { name: "List" }));
     expect(layout).not.toHaveAttribute("hidden");
     expect(screen.getByRole("textbox", { name: "Task title" })).toBe(title);
     expect(title).toHaveValue("Unsent task decisions");
@@ -276,11 +276,14 @@ describe("human backlog planning", () => {
     );
     const title = screen.getByRole("textbox", { name: "Task title" });
     const dependencies = screen.getByRole("textbox", {
-      name: "Dependencies · task IDs, comma-separated",
+      name: "Add prerequisite · search title or ID",
     });
     const body = screen.getByRole("textbox", { name: "Task body · Markdown" });
     fireEvent.change(title, { target: { value: "Updated discovery" } });
     fireEvent.change(dependencies, { target: { value: "IMP-103" } });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Add prerequisite IMP-103: Runner completed" }),
+    );
     fireEvent.change(body, { target: { value: "\n**Depends on:** None\n\nUpdated scope.\n\n" } });
     fireEvent.click(screen.getByRole("button", { name: "Save task changes" }));
 
@@ -292,7 +295,7 @@ describe("human backlog planning", () => {
     expect(JSON.parse(String(call?.[1]?.body))).toEqual({
       expected_revision: 1,
       title: "Updated discovery",
-      body: "\n**Depends on:** None\n\nUpdated scope.\n\n",
+      body: "\n**Depends on:** IMP-103\n\nUpdated scope.\n\n",
       dependencies: ["IMP-103"],
       status: "-",
     });
@@ -395,17 +398,18 @@ describe("human backlog planning", () => {
       await screen.findByRole("button", { name: "Select task IMP-101: Draft discovery" }),
     );
     fireEvent.change(
-      screen.getByRole("textbox", { name: "Dependencies · task IDs, comma-separated" }),
+      screen.getByRole("textbox", { name: "Add prerequisite · search title or ID" }),
       { target: { value: "IMP-102" } },
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Add prerequisite IMP-102: Ready prerequisite" }),
     );
     fireEvent.click(screen.getByRole("button", { name: "Save task changes" }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(
       "Dependency cycle includes task IMP-101.",
     );
-    expect(
-      screen.getByRole("textbox", { name: "Dependencies · task IDs, comma-separated" }),
-    ).toHaveValue("IMP-102");
+    expect(screen.getByRole("button", { name: "Remove prerequisite IMP-102" })).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Markdown" }));
     expect(screen.getByRole("textbox", { name: "Markdown source" })).toHaveValue(markdown);
     const call = fetchMock.mock.calls.find(
@@ -414,6 +418,110 @@ describe("human backlog planning", () => {
     expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({
       expected_revision: 1,
       dependencies: ["IMP-102"],
+    });
+  });
+
+  it("creates a title-first Draft with an adjustable permanent ID and keeps input after an ID collision", async () => {
+    let current = initialSnapshot;
+    let collide = true;
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (pathOf(input).endsWith("/backlog/tasks") && init?.method === "POST") {
+        const payload = JSON.parse(String(init.body)) as {
+          id: string;
+          title: string;
+          body: string;
+        };
+        if (collide) {
+          collide = false;
+          return Promise.resolve(jsonResponse({ detail: "Task ID already exists." }, 409));
+        }
+        current = makeSnapshot(
+          2,
+          [...initialTasks, makeTask(payload.id, "-", payload.title, [], payload.body)],
+          `${markdown}\n## [-] ${payload.id} — ${payload.title}\n${payload.body}`,
+        );
+        return Promise.resolve(jsonResponse(current));
+      }
+      if (pathOf(input).endsWith("/backlog/tasks")) return Promise.resolve(jsonResponse(current));
+      throw new Error(`Unexpected request ${pathOf(input)}`);
+    });
+    renderPlanner(fetchMock);
+    await screen.findByRole("button", { name: "Select task IMP-101: Draft discovery" });
+    fireEvent.click(screen.getByRole("button", { name: "New task" }));
+    const title = screen.getByRole("textbox", { name: "Task title" });
+    expect(title).toHaveFocus();
+    expect(screen.getByRole("textbox", { name: "Permanent task ID" })).toHaveValue("IMP-104");
+    fireEvent.change(title, { target: { value: "A quick isolated task" } });
+    fireEvent.click(screen.getByRole("button", { name: "Create Draft task" }));
+    expect(await screen.findByText(/Task ID already exists/)).toBeInTheDocument();
+    expect(title).toHaveValue("A quick isolated task");
+    await waitFor(() =>
+      expect(screen.getByRole("textbox", { name: "Permanent task ID" })).toBeEnabled(),
+    );
+    expect(
+      screen.queryByRole("button", { name: "Select task IMP-104: A quick isolated task" }),
+    ).not.toBeInTheDocument();
+    fireEvent.change(screen.getByRole("textbox", { name: "Permanent task ID" }), {
+      target: { value: "IMP-105" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create Draft task" }));
+    expect(
+      await screen.findByRole("button", { name: "Select task IMP-105: A quick isolated task" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    const creates = fetchMock.mock.calls.filter(([, init]) => init?.method === "POST");
+    expect(JSON.parse(String(creates[1][1]?.body))).toEqual({
+      expected_revision: 1,
+      id: "IMP-105",
+      title: "A quick isolated task",
+      body: "**Depends on:** None\n",
+    });
+  });
+
+  it("previews additional demotions without writes and confirms the exact attempted task payload", async () => {
+    const preview = {
+      expected_revision: 1,
+      content_sha256: "cascade-hash",
+      content: "preview",
+      demoted_tasks: [{ id: "IMP-102", title: "Ready prerequisite" }],
+    };
+    const updated = makeSnapshot(
+      2,
+      [initialTasks[0], { ...initialTasks[1], status: "-", ready: false }],
+      "saved cascade",
+    );
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      if (pathOf(input).endsWith("/backlog/tasks"))
+        return Promise.resolve(jsonResponse(initialSnapshot));
+      if (init?.method === "PUT") {
+        const payload = JSON.parse(String(init.body)) as { confirmed_content_sha256?: string };
+        return Promise.resolve(
+          payload.confirmed_content_sha256
+            ? jsonResponse(updated)
+            : jsonResponse({ detail: "Confirmation required", backlog_preview: preview }, 409),
+        );
+      }
+      throw new Error(`Unexpected request ${pathOf(input)}`);
+    });
+    renderPlanner(fetchMock);
+    await screen.findByRole("button", { name: "Select task IMP-101: Draft discovery" });
+    fireEvent.change(screen.getByRole("textbox", { name: "Task title" }), {
+      target: { value: "Retained title" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save task changes" }));
+    expect(
+      await screen.findByRole("heading", { name: "Also make these tasks Draft?" }),
+    ).toBeInTheDocument();
+    expect(fetchMock.mock.calls.filter(([, init]) => init?.method === "PUT")).toHaveLength(1);
+    fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    expect(screen.getByRole("textbox", { name: "Task title" })).toHaveValue("Retained title");
+    fireEvent.click(screen.getByRole("button", { name: "Save task changes" }));
+    await screen.findByRole("button", { name: "Confirm changes" });
+    fireEvent.click(screen.getByRole("button", { name: "Confirm changes" }));
+    await screen.findByText("Saved IMP-101 to BACKLOG.md revision 2.");
+    const writes = fetchMock.mock.calls.filter(([, init]) => init?.method === "PUT");
+    expect(JSON.parse(String(writes[2][1]?.body))).toEqual({
+      ...JSON.parse(String(writes[1][1]?.body)),
+      confirmed_content_sha256: "cascade-hash",
     });
   });
 
@@ -590,14 +698,11 @@ describe("human backlog planning", () => {
     });
     renderPlanner(fetchMock);
 
-    const tasksView = await screen.findByRole("button", { name: "Tasks" });
-    const detailView = screen.getByRole("button", { name: "Detail" });
+    const tasksView = await screen.findByRole("button", { name: "List" });
     const markdownView = screen.getByRole("button", { name: "Markdown" });
     fireEvent.keyDown(tasksView, { key: "ArrowRight" });
-    expect(detailView).toHaveAttribute("aria-pressed", "true");
-    expect(document.activeElement).toBe(detailView);
-    fireEvent.keyDown(detailView, { key: "ArrowRight" });
     expect(markdownView).toHaveAttribute("aria-pressed", "true");
+    expect(document.activeElement).toBe(markdownView);
     expect(screen.getByRole("textbox", { name: "Markdown source" })).toBeInTheDocument();
 
     fireEvent.click(tasksView);

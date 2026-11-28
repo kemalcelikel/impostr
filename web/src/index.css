@@ -403,6 +403,11 @@ textarea {
 .card-canvas .react-flow__handle {
   pointer-events: none;
 }
+.card-canvas .canvas-task-card .react-flow__handle {
+  pointer-events: all;
+  width: 14px;
+  height: 14px;
+}
 
 .canvas-card {
   border: 1px solid var(--theme-input-border);
@@ -1779,6 +1784,43 @@ html[data-theme="dark"] .login-form::before {
   min-width: 0;
   gap: 16px;
 }
+.backlog-back {
+  margin-bottom: 10px;
+}
+.backlog-canvas {
+  min-width: 0;
+}
+.backlog-planning[data-example] > .backlog-layout {
+  grid-template-columns: minmax(0, 1fr);
+}
+.canvas-task-card .canvas-card-header h4 {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+}
+.canvas-task-card .canvas-card-foot {
+  font-size: 11px;
+  padding: 8px 12px;
+}
+.canvas-author-toolbar .ui-input {
+  width: min(100%, 24rem);
+}
+.workspace-layout[data-backlog] {
+  display: block;
+}
+.workspace-layout[data-backlog] > .workspace-conversation {
+  display: none;
+}
+.backlog-layout--canvas[data-panel="detail"] > .backlog-canvas {
+  display: none;
+}
+.backlog-layout--canvas[data-panel="tasks"] > .backlog-detail {
+  display: none;
+}
+.backlog-planning[data-example] .backlog-layout--canvas > .backlog-canvas {
+  display: block;
+}
 .backlog-layout[data-panel="tasks"] > .backlog-detail,
 .backlog-layout[data-panel="detail"] > .backlog-rail,
 .backlog-wide-control {
@@ -1833,6 +1875,20 @@ html[data-theme="dark"] .login-form::before {
   .backlog-rail {
     border-right: 1px solid var(--theme-line);
     padding-right: 12px;
+  }
+  .backlog-back {
+    display: none;
+  }
+  .backlog-layout--canvas[data-rail] {
+    grid-template-columns: minmax(0, 1fr) minmax(280px, 340px);
+  }
+  .backlog-layout--canvas[data-panel] > .backlog-canvas {
+    display: block;
+  }
+  .backlog-layout--canvas .backlog-detail {
+    max-height: 75vh;
+    overflow-y: auto;
+    padding: 0 8px;
   }
 }
 

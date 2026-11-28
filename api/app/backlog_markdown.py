@@ -459,6 +459,68 @@ def _tasks_by_id(backlog: ParsedBacklog) -> dict[str, BacklogTask]:
     return {task.id.casefold(): task for task in backlog.tasks}
 
 
+@dataclass(frozen=True, slots=True)
+class BacklogCascade:
+    content: str
+    # Only additional changes, in document order, not explicit submitted demotions.
+    demoted_tasks: tuple[BacklogTask, ...]
+
+
+def evaluate_backlog_cascade(previous_content: str, submitted_content: str) -> BacklogCascade:
+    """Apply intent-triggered Draft propagation on the resulting dependency graph.
+
+    This is not a readiness invariant: existing mixed readiness, removed edges and
+    explicit Draft -> Ready remain untouched. Callers still own authorization and
+    revision locking; agents may inspect the result but must never import demotions.
+    """
+    submitted = validate_backlog_write(previous_content, submitted_content)
+    previous_tasks = _tasks_by_id(parse_backlog(previous_content))
+    submitted_tasks = _tasks_by_id(submitted)
+    dependents: dict[str, list[str]] = {key: [] for key in submitted_tasks}
+    seeds: list[str] = []
+    for key, task in submitted_tasks.items():
+        for dependency in task.dependencies:
+            dependents[dependency.casefold()].append(key)
+        prior = previous_tasks.get(key)
+        if prior is None or prior.status != " ":
+            continue
+        if task.status == "-":
+            seeds.append(key)
+        elif task.status == " ":
+            old_dependencies = {dependency.casefold() for dependency in prior.dependencies}
+            if any(
+                dependency.casefold() not in old_dependencies
+                and submitted_tasks[dependency.casefold()].status == "-"
+                for dependency in task.dependencies
+            ):
+                seeds.append(key)
+
+    pending = deque(seeds)
+    visited: set[str] = set()
+    demoted_keys: set[str] = set()
+    while pending:
+        key = pending.popleft()
+        if key in visited:
+            continue
+        visited.add(key)
+        task = submitted_tasks[key]
+        if task.status == "x":
+            continue
+        if task.status == " ":
+            demoted_keys.add(key)
+        pending.extend(dependents[key])
+
+    demoted = tuple(task for task in submitted.tasks if task.id.casefold() in demoted_keys)
+    content = submitted_content
+    # Only the canonical heading's marker byte changes, not framing or body text.
+    for task in reversed(demoted):
+        marker_offset = task.header_start + 4
+        content = content[:marker_offset] + "-" + content[marker_offset + 1 :]
+    if demoted:
+        validate_backlog_write(previous_content, content)
+    return BacklogCascade(content=content, demoted_tasks=demoted)
+
+
 def _validate_task_transitions(
     previous: ParsedBacklog,
     submitted: ParsedBacklog,

@@ -15,6 +15,31 @@ export class ApiError extends Error {
   }
 }
 
+export type BacklogPreview = {
+  expected_revision: number;
+  content_sha256: string;
+  content: string;
+  demoted_tasks: { id: string; title: string }[];
+};
+
+// A preview is not a saved-head conflict and must be handled before generic 409 recovery.
+export function backlogPreviewFrom(error: unknown): BacklogPreview | null {
+  if (!(error instanceof ApiError) || error.status !== 409 || !isRecord(error.payload)) return null;
+  const preview = error.payload.backlog_preview;
+  if (
+    !isRecord(preview) ||
+    !Number.isSafeInteger(preview.expected_revision) ||
+    typeof preview.content_sha256 !== "string" ||
+    typeof preview.content !== "string" ||
+    !Array.isArray(preview.demoted_tasks) ||
+    !preview.demoted_tasks.every(
+      (task) => isRecord(task) && typeof task.id === "string" && typeof task.title === "string",
+    )
+  )
+    return null;
+  return preview as BacklogPreview;
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
